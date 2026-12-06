@@ -23,24 +23,26 @@ interface RawTradingViewEvent {
   scale?: string;
 }
 
-function categorizeEvent(title: string): {
+export function categorizeEvent(title: string): {
   category: MacroEvent['category'];
   impact: MacroEvent['impact'];
   blackoutBefore: number;
   blackoutAfter: number;
 } {
   const t = title.toLowerCase();
-  if (t.includes('fomc') || t.includes('fed') || t.includes('interest rate') || t.includes('powell')) {
+  if (t.includes('fomc') || /\bfed\b|federal reserve/.test(t) || t.includes('interest rate') || t.includes('powell')) {
     return { category: 'FOMC', impact: 'HIGH', blackoutBefore: 2, blackoutAfter: 1.5 };
   }
   if (t.includes('cpi') || t.includes('consumer price') || t.includes('inflation') || t.includes('pce')) {
     return { category: 'CPI', impact: 'HIGH', blackoutBefore: 2, blackoutAfter: 1 };
   }
+  if (t.includes('jobless') || t.includes('unemployment claims')) {
+    return { category: 'CRYPTO_EVENT', impact: 'MEDIUM', blackoutBefore: 1, blackoutAfter: 0.5 };
+  }
   if (
     t.includes('non farm') ||
     t.includes('nonfarm') ||
     t.includes('payrolls') ||
-    t.includes('jobless') ||
     t.includes('employment') ||
     t.includes('unemployment')
   ) {

@@ -559,6 +559,15 @@ export function hasHourlyGaps(candles: Candle[]): boolean {
   return false;
 }
 
+/** Most recent gap-free run of a 1h series (the whole series when it has no holes). */
+export function latestContiguousRun(candles: Candle[]): Candle[] {
+  let start = 0;
+  for (let i = 1; i < candles.length; i++) {
+    if (candles[i].time - candles[i - 1].time !== 3600) start = i;
+  }
+  return start === 0 ? candles : candles.slice(start);
+}
+
 export async function getHistoricalCandlesDeep(asset: SupportedAsset, totalLimit: number): Promise<Candle[]> {
   const months = Math.ceil(totalLimit / 720) + 1;
   try {
@@ -588,5 +597,11 @@ export async function getHistoricalCandlesDeep(asset: SupportedAsset, totalLimit
   } catch {
     // fall through to the paginated API
   }
-  return getHistoricalCandles1h(asset, totalLimit);
+  const fallback = await getHistoricalCandles1h(asset, totalLimit);
+  if (hasHourlyGaps(fallback)) {
+    const run = latestContiguousRun(fallback);
+    console.warn(`[marketData] ${asset}: fallback history had gaps, using latest contiguous ${run.length}/${fallback.length} candles`);
+    return run;
+  }
+  return fallback;
 }
