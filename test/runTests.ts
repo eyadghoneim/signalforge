@@ -2067,7 +2067,7 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   }
 }
 
-// ─── مراجعة Muse (Pass 2): حماية من حساب ورقي حقيقي، شموع فائتة، ملف تالف، بوابة الماكرو ───
+// ─── مراجعة (الجولة 2): حماية من حساب ورقي حقيقي، شموع فائتة، ملف تالف، بوابة الماكرو ───
 {
   console.log('\n▶ Review pass 2');
   const prot = await import('../server/protection');
@@ -2146,7 +2146,7 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   assert(typeof macroGateWarning(now) === 'string' && macroGateWarning(now + 1000) === null, 'macro fallback warning is logged once per hour');
 }
 
-// ─── مراجعة Muse (Pass 3): تصنيف الماكرو، فجوات الـ fallback ───
+// ─── مراجعة (الجولة 3): تصنيف الماكرو، فجوات الـ fallback ───
 {
   console.log('\n▶ Review pass 3');
   const { categorizeEvent } = await import('../server/macroEvents');
