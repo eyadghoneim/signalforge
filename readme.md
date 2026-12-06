@@ -117,6 +117,16 @@ test/      Deterministic test suite (npm test)
 data/      Runtime state (gitignored - contains private config)
 ```
 
+## Optional: mirror paper trades into Kraken CLI (paper only)
+
+`scripts/krakenPaperMirror.mjs` copies SignalForge's open paper positions into a simulated spot account in the official
+[Kraken CLI](https://github.com/krakenfx/kraken-cli). It uses Kraken live prices and fees, needs no Kraken account, and
+refuses to run if any Kraken API key variables are set. Spot and long-only. Run it on your own machine (Linux, macOS or WSL):
+
+```bash
+SIGNALFORGE_URL=https://signalforge-lupw.onrender.com node scripts/krakenPaperMirror.mjs
+```
+
 ## Disclaimer
 
 This project is for educational and research purposes only. Nothing in this repository is financial
