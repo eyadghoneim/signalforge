@@ -85,8 +85,10 @@ const CANDLE_SECONDS = 3600;
  *   a permanent SL_FIRST or TP1_FIRST resolution).
  * - The candle that was already open when the signal was generated (open time before generation) feeds
  *   MFE/MAE only. Its high/low may be from before the signal, so it never decides the TP1/SL hit.
- * - A window of N hours therefore spans N hours of post-signal candles plus that one covering candle for
- *   MFE/MAE. Candles starting before generation + N hours are included.
+ * - The slice for an N-hour window holds every closed candle that opens before generation + N hours,
+ *   starting with the covering candle. For a signal on the hour that is N candles; for a signal
+ *   mid-hour it is N + 1 candles (the covering candle plus N more). The last candle opens inside the
+ *   window and may close up to an hour after it ends. The covering candle feeds MFE/MAE only.
  * - Same-candle stop and target: stop first (same conservative rule as backtest and paper).
  */
 export function computeWindows(
