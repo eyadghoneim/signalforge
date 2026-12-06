@@ -79,13 +79,25 @@ async function ensureCandles(
 
 const CANDLE_SECONDS = 3600;
 
+/**
+ * Outcome windows for one signal.
+ * - Only CLOSED 1h candles are used (a still-forming candle would lock a half-finished high/low into
+ *   a permanent SL_FIRST or TP1_FIRST resolution).
+ * - The candle that was already open when the signal was generated (open time before generation) feeds
+ *   MFE/MAE only. Its high/low may be from before the signal, so it never decides the TP1/SL hit.
+ * - A window of N hours therefore spans N hours of post-signal candles plus that one covering candle for
+ *   MFE/MAE. Candles starting before generation + N hours are included.
+ * - Same-candle stop and target: stop first (same conservative rule as backtest and paper).
+ */
 export function computeWindows(
   sig: StoredSignal,
-  candles: Candle[],
+  allCandles: Candle[],
+  nowSec: number = Math.floor(Date.now() / 1000),
 ): { windows: StoredSignal['outcomes']['windows'] } | null {
   const genSec = Math.floor(sig.generatedAt / 1000);
   // Include the candle that was already open when the signal was generated (its open time is
   // before genSec); the 1h candle covering genSec is part of the first hour after the signal.
+  const candles = allCandles.filter((c) => c.time + CANDLE_SECONDS <= nowSec);
   const after = candles.filter((c) => c.time + CANDLE_SECONDS > genSec);
   if (after.length === 0) return null;
   const entry = sig.entryPrice;
@@ -105,7 +117,7 @@ export function computeWindows(
     for (const c of slice) {
       mfe = Math.max(mfe, ((c.high - entry) / entry) * 100);
       mae = Math.min(mae, ((c.low - entry) / entry) * 100);
-      if (hitTp1BeforeSl === null) {
+      if (hitTp1BeforeSl === null && c.time >= genSec) {
         const slHit = c.low <= sig.stopLoss;
         const tpHit = c.high >= sig.target1;
         // Same-candle ambiguity: stop first (same conservative rule as backtest and paper).

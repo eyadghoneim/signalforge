@@ -2156,11 +2156,16 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
     const gen = 10 * 3600 + 1800; // signal at 10:30, inside the 10:00 candle
     const base: any = { generatedAt: gen * 1000, entryPrice: 100, stopLoss: 99, target1: 102 };
     const c = (t: number, high: number, low: number) => ({ time: t, open: 100, high, low, close: 100, volume: 1 } as any);
-    const w1 = computeWindows(base, [c(10 * 3600, 100.5, 99.5), c(11 * 3600, 103, 100)] as any);
-    assert(!!w1 && w1.windows.h4.hitTp1BeforeSl === true, 'attribution: first hour candle covering the signal is counted (TP hit in next candle)');
-    const w2 = computeWindows(base, [c(10 * 3600, 103, 98), c(11 * 3600, 103, 100)] as any);
-    assert(!!w2 && w2.windows.h4.hitTp1BeforeSl === false, 'attribution: SL and TP in one candle resolves to SL first');
-    const w3 = computeWindows(base, [c(9 * 3600, 103, 98)] as any);
+    const NOW = 20 * 3600;
+    // 10:00 candle covers the 10:30 signal; its wick is pre-signal data and must not decide the hit.
+    const w1 = computeWindows(base, [c(10 * 3600, 103, 98), c(11 * 3600, 103, 100)] as any, NOW);
+    assert(!!w1 && w1.windows.h4.hitTp1BeforeSl === true, 'attribution: early wick in the covering candle does not lock SL first');
+    assert(!!w1 && w1.windows.h4.maePercent === -2, 'attribution: covering candle still feeds MAE');
+    const w2 = computeWindows(base, [c(11 * 3600, 103, 98)] as any, NOW);
+    assert(!!w2 && w2.windows.h4.hitTp1BeforeSl === false, 'attribution: SL and TP in one post-signal candle resolves to SL first');
+    const forming = computeWindows(base, [c(11 * 3600, 103, 98)] as any, 11 * 3600 + 1800);
+    assert(forming === null, 'attribution: a still-forming candle is ignored');
+    const w3 = computeWindows(base, [c(9 * 3600, 103, 98)] as any, NOW);
     assert(w3 === null, 'attribution: candles that closed before the signal are ignored');
   }
   const { changeOi7d } = await import('../server/llamaService');
