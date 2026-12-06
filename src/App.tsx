@@ -232,13 +232,23 @@ export default function App() {
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           {/* العمود الرئيسي: الرسم البياني + كارت التوصية + مساحة العمل والتبويبات التحليلية */}
           <section className="space-y-4 lg:col-span-2">
-            {health && (health.persistenceStatus === 'degraded' || health.paperEnginePaused || (health.persistenceConfigured && health.persistence !== 'postgres')) && (
+            {health && (health.persistenceStatus === 'degraded' || (health.persistenceConfigured && health.persistence !== 'postgres')) && (
               <div role="alert" className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200">
                 <div className="font-bold">⚠️ {lang === 'ar' ? 'مشكلة في تخزين البيانات' : 'Data storage problem'}</div>
                 <div className="mt-1 text-xs text-amber-200/80">
                   {lang === 'ar'
                     ? 'قاعدة البيانات غير متصلة، فالتداول التجريبي متوقف مؤقتًا والبيانات الجديدة قد لا تُحفظ.'
                     : 'The database is not connected, so paper trading is paused and new data may not be saved.'}
+                </div>
+              </div>
+            )}
+            {health && health.paperEnginePaused && health.persistenceStatus !== 'degraded' && !(health.persistenceConfigured && health.persistence !== 'postgres') && (
+              <div role="status" className="rounded-2xl border border-zinc-700 bg-zinc-800/60 p-4 text-sm text-zinc-300">
+                <div className="font-bold">⏸ {lang === 'ar' ? 'التداول التجريبي متوقف' : 'Paper trading paused'}</div>
+                <div className="mt-1 text-xs text-zinc-400">
+                  {lang === 'ar'
+                    ? 'تم إيقاف المحفظة الورقية يدويًا (مثلًا بأمر /pause). قاعدة البيانات سليمة، والاستئناف بأمر /resume.'
+                    : 'The paper wallet was paused manually (for example with /pause). The database is fine; resume with /resume.'}
                 </div>
               </div>
             )}

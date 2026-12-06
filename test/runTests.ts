@@ -2151,6 +2151,18 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   console.log('\n▶ Review pass 3');
   const { categorizeEvent } = await import('../server/macroEvents');
   const { latestContiguousRun } = await import('../server/marketData');
+  const { computeWindows } = await import('../server/attribution');
+  {
+    const gen = 10 * 3600 + 1800; // signal at 10:30, inside the 10:00 candle
+    const base: any = { generatedAt: gen * 1000, entryPrice: 100, stopLoss: 99, target1: 102 };
+    const c = (t: number, high: number, low: number) => ({ time: t, open: 100, high, low, close: 100, volume: 1 } as any);
+    const w1 = computeWindows(base, [c(10 * 3600, 100.5, 99.5), c(11 * 3600, 103, 100)] as any);
+    assert(!!w1 && w1.windows.h4.hitTp1BeforeSl === true, 'attribution: first hour candle covering the signal is counted (TP hit in next candle)');
+    const w2 = computeWindows(base, [c(10 * 3600, 103, 98), c(11 * 3600, 103, 100)] as any);
+    assert(!!w2 && w2.windows.h4.hitTp1BeforeSl === false, 'attribution: SL and TP in one candle resolves to SL first');
+    const w3 = computeWindows(base, [c(9 * 3600, 103, 98)] as any);
+    assert(w3 === null, 'attribution: candles that closed before the signal are ignored');
+  }
   const { changeOi7d } = await import('../server/llamaService');
   const oiSeries = Array.from({ length: 12 }, (_, i) => ({ time: i, value: 100 + i * 10 })) as any;
   assert(changeOi7d(oiSeries) === Number((((210 - 140) / 140) * 100).toFixed(2)), 'changeOi7d compares now with exactly 7 steps back');

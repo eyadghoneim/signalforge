@@ -77,12 +77,16 @@ async function ensureCandles(
   return cache.get(key) as Candle[];
 }
 
-function computeWindows(
+const CANDLE_SECONDS = 3600;
+
+export function computeWindows(
   sig: StoredSignal,
   candles: Candle[],
 ): { windows: StoredSignal['outcomes']['windows'] } | null {
   const genSec = Math.floor(sig.generatedAt / 1000);
-  const after = candles.filter((c) => c.time >= genSec);
+  // Include the candle that was already open when the signal was generated (its open time is
+  // before genSec); the 1h candle covering genSec is part of the first hour after the signal.
+  const after = candles.filter((c) => c.time + CANDLE_SECONDS > genSec);
   if (after.length === 0) return null;
   const entry = sig.entryPrice;
   if (!Number.isFinite(entry) || entry <= 0) return null;
@@ -104,8 +108,8 @@ function computeWindows(
       if (hitTp1BeforeSl === null) {
         const slHit = c.low <= sig.stopLoss;
         const tpHit = c.high >= sig.target1;
-        if (slHit && tpHit) hitTp1BeforeSl = null; // غامض داخل نفس الشمعة — نحسمه في نافذة أوسع
-        else if (slHit) hitTp1BeforeSl = false;
+        // Same-candle ambiguity: stop first (same conservative rule as backtest and paper).
+        if (slHit) hitTp1BeforeSl = false;
         else if (tpHit) hitTp1BeforeSl = true;
       }
     }

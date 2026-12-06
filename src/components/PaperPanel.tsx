@@ -134,6 +134,7 @@ export default function PaperPanel({ lang }: { lang: Lang }) {
   const [acct, setAcct] = useState<PaperAccountInfo | null>(null);
   const [initialEquity, setInitialEquity] = useState(10_000);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [showConfirmReset, setShowConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const x = TXT[lang];
@@ -143,8 +144,10 @@ export default function PaperPanel({ lang }: { lang: Lang }) {
       const d = await api.paper();
       setAcct(d.account);
       setInitialEquity(d.initialEquity);
-    } catch {
-      // ignore — keep last state
+      setError(null);
+    } catch (e) {
+      // keep the last good state, but never hide a failure (e.g. 401 on a protected server)
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
@@ -162,14 +165,18 @@ export default function PaperPanel({ lang }: { lang: Lang }) {
       await api.resetPaper();
       setShowConfirmReset(false);
       await load();
-    } catch {
-      // ignore
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setResetting(false);
     }
   };
 
   const stats = useMemo(() => (acct ? computeStats(acct) : null), [acct]);
+
+  if (error && !acct) {
+    return <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-4 text-sm text-rose-300">{error}</div>;
+  }
 
   if (loading || !acct || !stats) {
     return (
@@ -186,6 +193,7 @@ export default function PaperPanel({ lang }: { lang: Lang }) {
 
   return (
     <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
+      {error && <div role="alert" className="mb-2 rounded-lg border border-rose-500/30 bg-rose-500/5 p-2 text-xs text-rose-300">{error}</div>}
       <div className="mb-1 flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-bold text-zinc-300">
           <Wallet size={16} className="text-amber-400" />
