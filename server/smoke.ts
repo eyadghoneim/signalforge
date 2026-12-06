@@ -2,6 +2,8 @@
 // Not part of npm test (which is deterministic and offline by design).
 
 const BASE = process.env.SMOKE_BASE || 'http://localhost:3000';
+const ADMIN_TOKEN = (process.env.SMOKE_ADMIN_TOKEN || process.env.SIGNALFORGE_ADMIN_TOKEN || '').trim();
+const AUTH: Record<string, string> = ADMIN_TOKEN ? { 'x-bot-admin-token': ADMIN_TOKEN } : {};
 let pass = 0;
 let fail = 0;
 
@@ -16,9 +18,22 @@ function check(name: string, cond: boolean, detail?: string): void {
 }
 
 async function j(path: string, init?: RequestInit): Promise<{ status: number; json: any }> {
-  const res = await fetch(`${BASE}${path}`, init);
+  const res = await fetch(`${BASE}${path}`, { ...init, headers: { ...AUTH, ...(init?.headers as Record<string, string> | undefined) } });
   const json = await res.json().catch(() => null);
   return { status: res.status, json };
+}
+
+/**
+ * For endpoints a protected server may gate. 200: run the real check. 401 with no token given: the server
+ * is protected correctly (pass, but say the content was not checked). 401 with a token: a real failure.
+ */
+function checkProtected(name: string, r: { status: number; json: any }, cond: (json: any) => boolean): void {
+  if (r.status === 401) {
+    if (ADMIN_TOKEN) check(name, false, '401 even with SMOKE_ADMIN_TOKEN set');
+    else check(`${name} (401: protected correctly, set SMOKE_ADMIN_TOKEN to check content)`, true);
+    return;
+  }
+  check(name, r.status === 200 && cond(r.json), `status ${r.status}`);
 }
 
 async function main(): Promise<void> {
@@ -55,14 +70,19 @@ async function main(): Promise<void> {
   check('signals list responds', hist.json?.ok === true && Array.isArray(hist.json?.signals));
 
   const att = await j('/api/attribution/summary');
-  check('attribution summary responds', att.json?.ok === true && !!att.json?.summary);
+  checkProtected('attribution summary responds', att, (x) => x?.ok === true && !!x?.summary);
 
   const learning = await j('/api/learning');
-  check('learning responds', learning.json?.ok === true && typeof learning.json?.baselineWinRatePercent === 'number' && Array.isArray(learning.json?.perTag));
+  checkProtected('learning responds', learning, (x) => x?.ok === true && typeof x?.baselineWinRatePercent === 'number' && Array.isArray(x?.perTag));
 
   const cfg = await j('/api/config');
-  check('config exposes protection', cfg.json?.ok === true && !!cfg.json?.config?.protection);
-  check('config exposes effective Paper pause state', typeof cfg.json?.config?.paperEnginePaused === 'boolean');
+  if (cfg.json?.limited === true) {
+    check('config without admin token is limited (no protection details)', !cfg.json?.config?.protection && typeof cfg.json?.config?.paperEnginePaused === 'boolean');
+    if (ADMIN_TOKEN) check('config with admin token is not limited', false, 'still limited with SMOKE_ADMIN_TOKEN set');
+  } else {
+    check('config exposes protection', cfg.json?.ok === true && !!cfg.json?.config?.protection);
+    check('config exposes effective Paper pause state', typeof cfg.json?.config?.paperEnginePaused === 'boolean');
+  }
 
   const prov = await j('/api/providers');
   check('providers responds', prov.json?.ok === true && Array.isArray(prov.json?.providers));
@@ -71,11 +91,12 @@ async function main(): Promise<void> {
   check('klines 4h responds', kl.status === 200 && kl.json?.ok === true && kl.json?.candles?.length > 0, `status ${kl.status}`);
 
   const bt = await j('/api/backtest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ asset: 'BTC', days: 90 }) });
-  check('backtest 90d responds', bt.status === 200 && !!bt.json?.result, `status ${bt.status}`);
-  check('backtest carries performance stats', !!bt.json?.result?.performance);
+  checkProtected('backtest 90d responds', bt, (x) => !!x?.result);
+  if (bt.status === 200) check('backtest carries performance stats', !!bt.json?.result?.performance);
 
+  // Deliberately sent WITHOUT the token: on a protected server this must be rejected.
   const mut = await fetch(`${BASE}/api/config`, { method: 'POST', body: JSON.stringify({}), headers: { 'content-type': 'application/json' } });
-  check('config mutation without admin is rejected from non-local or requires admin', mut.status === 200 || mut.status === 401, `status ${mut.status}`);
+  check('config mutation without a token is 401 (or 200 only on a local dev server)', mut.status === 401 || (mut.status === 200 && /localhost|127\.0\.0\.1/.test(BASE)), `status ${mut.status}`);
 
   console.log(`\nResult: ${pass} passed / ${fail} failed`);
   process.exit(fail > 0 ? 1 : 0);
