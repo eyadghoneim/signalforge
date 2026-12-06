@@ -3,9 +3,11 @@
 // Runs on your own machine (Linux/macOS/WSL) where the `kraken` CLI is installed:
 //   curl --proto '=https' --tlsv1.2 -LsSf https://github.com/krakenfx/kraken-cli/releases/latest/download/kraken-cli-installer.sh | sh
 //   SIGNALFORGE_URL=https://signalforge-lupw.onrender.com node scripts/krakenPaperMirror.mjs
+// If the server protects /api/paper (PUBLIC_READ_ENDPOINTS is not 1), also set SIGNALFORGE_ADMIN_TOKEN to the
+// server's BOT_ADMIN_TOKEN. That is a SignalForge token, not a Kraken credential.
 // Fills use Kraken live prices and its 0.26% fee, so results differ from SignalForge's own paper model.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const BASE = (process.env.SIGNALFORGE_URL || 'http://localhost:3000').replace(/\/$/, '');
@@ -23,8 +25,20 @@ for (const k of Object.keys(process.env)) {
 }
 const kraken = (...args) => execFileSync('kraken', ['-o', 'json', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
-const state = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : { init: false, held: {} };
-const save = () => writeFileSync(STATE, JSON.stringify(state, null, 2));
+// A damaged state file must stop the run: starting from empty state would buy every open position again.
+let state;
+try {
+  state = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : { init: false, held: {} };
+  if (typeof state !== 'object' || state === null || typeof state.held !== 'object' || state.held === null) throw new Error('unexpected shape');
+} catch (e) {
+  throw new Error(`State file ${STATE} is unreadable (${e.message}). Fix or restore it; refusing to start so positions are not bought twice.`);
+}
+// Atomic save: write a temp file, then rename over the state file.
+const save = () => {
+  const tmp = `${STATE}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2));
+  renameSync(tmp, STATE);
+};
 
 function ensureWorkspace() {
   if (state.init) return;
@@ -34,7 +48,9 @@ function ensureWorkspace() {
 
 async function tick() {
   ensureWorkspace();
-  const r = await fetch(`${BASE}/api/paper`, { signal: AbortSignal.timeout(15_000) });
+  const headers = process.env.SIGNALFORGE_ADMIN_TOKEN ? { 'x-bot-admin-token': process.env.SIGNALFORGE_ADMIN_TOKEN } : {};
+  const r = await fetch(`${BASE}/api/paper`, { headers, signal: AbortSignal.timeout(15_000) });
+  if (r.status === 401) throw new Error('SignalForge /api/paper -> HTTP 401: set SIGNALFORGE_ADMIN_TOKEN');
   if (!r.ok) throw new Error(`SignalForge /api/paper -> HTTP ${r.status}`);
   const { account } = await r.json();
   const open = new Map((account.open || []).map((p) => [p.id, p]));

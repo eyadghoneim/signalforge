@@ -4,7 +4,7 @@
   "version": "3.1.1",
   "type": "module",
   "scripts": {
-    "dev": "tsx server/index.ts",
+    "dev": "tsx server/index.ts --dev",
     "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/server.cjs && esbuild server/backtestWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/backtestWorker.cjs",
     "start": "node dist/server.cjs",
     "lint": "tsc --noEmit",

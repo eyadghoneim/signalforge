@@ -2067,6 +2067,85 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   }
 }
 
+// ─── مراجعة (الجولة 2): حماية من حساب ورقي حقيقي، شموع فائتة، ملف تالف، بوابة الماكرو ───
+{
+  console.log('\n▶ Review pass 2');
+  const prot = await import('../server/protection');
+  const { defaultPaperAccount, openBuy, markToMarket } = await import('../server/paperTrading');
+  const now = Date.UTC(2026, 5, 10, 12, 0, 0);
+
+  // 1) سقف التعرض يحسب المراكز الورقية المفتوحة فعلاً حتى لو الإشارة قديمة
+  const exp0 = prot.currentExposure([], prot.DEFAULT_PROTECTION, ['BTC', 'SOL']);
+  assert(exp0.openCount === 2, `exposure counts open paper positions (got ${exp0.openCount})`);
+  const projDup = prot.projectedExposure([], prot.DEFAULT_PROTECTION, 'BTC', ['BTC']);
+  assert(projDup === 1, `an asset already held paper-side is not double counted (got ${projDup})`);
+  const capped = prot.protectionVerdict([], { ...prot.DEFAULT_PROTECTION, maxConcurrentSignals: 1, correlationGuard: false }, 'ETH', now, [], {
+    openAssets: ['BTC'], closed: [], riskUsdPerR: 100,
+  });
+  assert(!capped.allow && capped.reason === 'EXPOSURE_CAP', 'exposure cap uses real paper positions');
+
+  // 2) قاطع الدائرة من خسارة الحساب الورقي الفعلية اليوم
+  const paperLoss = { openAssets: [], closed: [{ closedAt: now - 3600_000, pnlUsd: -350 }], riskUsdPerR: 100 };
+  const br = prot.evaluateCircuitBreaker([], { ...prot.DEFAULT_PROTECTION, dailyLossLimitR: 3 }, now, paperLoss);
+  assert(br.tripped && br.realizedR === -3.5, `breaker trips on real paper loss (got ${br.realizedR}, tripped=${br.tripped})`);
+  const yesterdayLoss = { openAssets: [], closed: [{ closedAt: now - 30 * 3600_000, pnlUsd: -900 }], riskUsdPerR: 100 };
+  assert(!prot.evaluateCircuitBreaker([], { ...prot.DEFAULT_PROTECTION, dailyLossLimitR: 3 }, now, yesterdayLoss).tripped, 'breaker ignores paper losses from a previous UTC day');
+  assert(prot.paperDayRealizedR({ openAssets: [], closed: [], riskUsdPerR: 0 }, now) === 0, 'paper R is 0 when risk unit is unknown');
+
+  // 3) شموع فائتة: مسح متأخر لازم يلاقي وقف ضُرب في شمعة وسطية
+  const sig2 = {
+    asset: 'BTC' as const, engineSignature: 't', convictionScore: 80,
+    signalType: 'STRONG_BUY' as const, spotAction: 'SPOT_BUY' as const,
+    entryPrice: 100, stopLoss: 99, target1: 102, target2: 104, target3: 106,
+    riskRewardRatio: 2, regimeGateStatus: 'CLEAR' as const, reasons: [],
+    summaryAr: 't', generatedAt: 0, dedupHash: 'q', dataSource: 'LIVE' as const, htfAvailable: true,
+  };
+  const held = openBuy(defaultPaperAccount(), sig2, 0.5, 1000);
+  const series = [
+    { open: 100, high: 100.5, low: 98, close: 98.5, time: 4600 }, // stop hit here
+    { open: 100, high: 100, low: 99.5, close: 99.8, time: 8200 }, // later candle looks fine
+  ];
+  const caughtUp = markToMarket(held, { BTC: 100.8 }, { BTC: series }, 9_000_000);
+  assert(caughtUp.open.length === 0 && caughtUp.closed.length === 1 && caughtUp.closed[0].reason === 'SL',
+    'delayed scan replays the in-between candle and honors the stop');
+  const held2 = openBuy(defaultPaperAccount(), sig2, 0.5, 1000);
+  const once = markToMarket(held2, { BTC: 100.8 }, { BTC: [series[1]] }, 9_000_000);
+  assert(once.open.length === 1 && once.open[0].lastEvalSec === 8200, 'evaluated candle time is remembered');
+  const again = markToMarket(once, { BTC: 100.8 }, { BTC: [series[1]] }, 9_000_000);
+  assert(again.open.length === 1, 'the same candle is not evaluated twice');
+
+  // 4) ملف paper.json التالف: يتنقل ويتسجل، مش بيتصفّر بصمت
+  {
+    const dataDir = path.join(process.cwd(), 'data');
+    const file = path.join(dataDir, 'paper.json');
+    const had = fs.existsSync(file) ? fs.readFileSync(file) : null;
+    const oldDb = process.env.DATABASE_URL;
+    const oldSb = process.env.SUPABASE_DB_URL;
+    delete process.env.DATABASE_URL;
+    delete process.env.SUPABASE_DB_URL;
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      fs.writeFileSync(file, '{ not json');
+      const mod = await import('../server/paperTrading');
+      const loaded = mod.loadPaperAccount();
+      const leftovers = fs.readdirSync(dataDir).filter((f) => f.startsWith('paper.json.corrupt.'));
+      assert(loaded.cash === mod.PAPER_INITIAL_EQUITY && leftovers.length >= 1, 'corrupt paper.json is moved aside, not silently overwritten');
+      assert(typeof mod.paperLoadWarning === 'string' && mod.paperLoadWarning.length > 0, 'corrupt paper.json sets a visible warning');
+      for (const f of leftovers) fs.unlinkSync(path.join(dataDir, f));
+    } finally {
+      if (had) fs.writeFileSync(file, had); else if (fs.existsSync(file)) fs.unlinkSync(file);
+      if (oldDb !== undefined) process.env.DATABASE_URL = oldDb;
+      if (oldSb !== undefined) process.env.SUPABASE_DB_URL = oldSb;
+    }
+  }
+
+  // 5) بوابة الماكرو: الحالة ظاهرة لما التقويم الحي مش متاح
+  const { getMacroGateStatus, macroGateWarning } = await import('../server/macroEvents');
+  const gate = getMacroGateStatus(now);
+  assert(gate.mode === 'reference_fallback' && gate.gateEnforced === false, 'macro gate reports fail-open when no live calendar');
+  assert(typeof macroGateWarning(now) === 'string' && macroGateWarning(now + 1000) === null, 'macro fallback warning is logged once per hour');
+}
+
 console.log(`\n=============================================`);
 console.log(`النتيجة: ${passed} نجح / ${failed} فشل`);
 if (failed > 0) process.exit(1);
