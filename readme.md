@@ -37,7 +37,12 @@ The backtest reports its own edge cases instead of hiding them:
 | **Stop-loss execution slippage** | Stop-market orders fill worse than the stop price in gaps/flash moves. The backtest applies a slippage of `STOP_SLIPPAGE_ATR` (15% of ATR) on stop exits instead of a perfect fill. |
 | **Funding gate disabled in backtests** | Historical funding is not freely available, so this gate is off in the simulation (disclosed). |
 | **24h momentum disabled in backtests** | Historical daily change is not available in the simulation, so `change24h` is zero. The OI, FNG, whale, BTC-macro and order-book-wall layers are off for the same reason — the backtest is a reduced version of the live engine, so live and backtest numbers should not be compared literally. |
-| **Live candle timing** | Live scans decide on the last CLOSED 1h candle while the backtest replays historical closes; both follow the same convention. |
+| **Live candle timing** | Live scans decide on the last CLOSED 1h candle and act at the price of that scan. The backtest decides at the close of candle i and enters at that same close (no price move between signal and fill; a flat fee plus `slippagePercent` cost is charged instead). The newest candle in fetched history may still be in progress, so the final backtest step can use an unfinished candle. Live and backtest conventions are close, not identical. |
+| **Macro blackout gate not simulated** | Live blocks new entries around FOMC, CPI and NFP events. The backtest passes no macro calendar, so it can enter in windows the live bot would skip. |
+| **Learned tag bias not applied** | Live applies the bounded per-factor bias from the learning ledger. The backtest runs with no tag bias, so scores match a bot that has learned nothing. |
+| **Daily-trend warm-up** | The daily-trend layer needs 70 daily candles (about 70 days). Early in a short backtest, and in the first half of a walk-forward split, it is missing and signals are built without it. |
+| **No label hysteresis in backtests** | Live requires a new BUY label to hold its score on two consecutive sweeps before it counts. The backtest acts on a single candle, so it can take entries the live bot would wait on. |
+| **Max-hold** | The backtest exits at the same 168h limit as live Paper (exit reason `MAX_HOLD`), at the candle close. |
 | **Liquidity layer disabled in backtests** | DefiLlama history is not freely available; the layer is off in the simulation (disclosed). |
 | **Drawdown measured on closes** | The equity curve records points at trade closes, so max drawdown reflects realized (not intratrade) pain. |
 
@@ -137,7 +142,8 @@ This project is for educational and research purposes only. Nothing in this repo
 advice. Crypto markets are risky; backtested and paper-traded performance is not indicative of
 future results. Verify everything yourself.
 
-**Known limitation:** the exposure cap limits the NUMBER of open signals. Crypto assets
+**Known limitation:** the exposure cap limits the NUMBER of open positions (unique assets with an open
+Paper position or an active BUY signal, plus a BTC/ETH correlation allowance). Crypto assets
 remain broadly correlated - in a macro sell-off everything moves together. The cap reduces
 position count risk, not market beta.
 
