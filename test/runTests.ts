@@ -2165,6 +2165,15 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
     assert(!!w2 && w2.windows.h4.hitTp1BeforeSl === false, 'attribution: SL and TP in one post-signal candle resolves to SL first');
     const forming = computeWindows(base, [c(11 * 3600, 103, 98)] as any, 11 * 3600 + 1800);
     assert(forming === null, 'attribution: a still-forming candle is ignored');
+    // exact-hour signal: candle opening at the signal time is post-signal and decides the hit
+    const exact: any = { ...base, generatedAt: 10 * 3600 * 1000 };
+    const w4 = computeWindows(exact, [c(10 * 3600, 103, 100)] as any, NOW);
+    assert(!!w4 && w4.windows.h4.hitTp1BeforeSl === true, 'attribution: signal at an exact hour uses that candle for the hit');
+    // nowSec equal to a candle close counts that candle as closed
+    const w5 = computeWindows(base, [c(11 * 3600, 103, 100)] as any, 12 * 3600);
+    assert(!!w5 && w5.windows.h4.hitTp1BeforeSl === true, 'attribution: candle is closed when nowSec equals its close');
+    assert(computeWindows(base, [c(11 * 3600, 103, 100)] as any, 12 * 3600 - 1) === null, 'attribution: one second before close it is still forming');
+    assert(computeWindows(base, [] as any, NOW) === null, 'attribution: empty candle list gives null');
     const w3 = computeWindows(base, [c(9 * 3600, 103, 98)] as any, NOW);
     assert(w3 === null, 'attribution: candles that closed before the signal are ignored');
   }
