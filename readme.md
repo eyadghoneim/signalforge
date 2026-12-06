@@ -127,6 +127,8 @@ refuses to run if any Kraken API key variables are set. Spot and long-only. Run 
 SIGNALFORGE_URL=https://signalforge-lupw.onrender.com node scripts/krakenPaperMirror.mjs
 ```
 
+The script keeps a state file (`.kraken-mirror-state.json`, or the path in `KRAKEN_MIRROR_STATE`). Keep it between runs and start the script from the same folder, or set an absolute path, otherwise open positions are mirrored again.
+
 ## Disclaimer
 
 This project is for educational and research purposes only. Nothing in this repository is financial
