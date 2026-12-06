@@ -1,5 +1,6 @@
 // محرك الباك تست: نفس محرك الإشارات الحي بالحرف — على شموع تاريخية حقيقية
 import type { Candle, SupportedAsset, BacktestTrade, BacktestResult, MonthlyStat, RobustnessCell, SmcSnapshot, WalkForwardCell, WalkForwardResult } from '../shared/types';
+import { DEFAULT_PROTECTION } from './protection';
 import {
   computeHtfSnapshot,
   computeSmcStructure,
@@ -58,6 +59,8 @@ interface OpenPosition {
 }
 
 /** ينفذ الباك تست على شموع 1h (يفترض ≥ 1200 شمعة تشمل فترة إحماء المؤشرات) */
+const MAX_HOLD_HOURS = DEFAULT_PROTECTION.paperMaxHoldHours;
+
 export function runBacktest(
   asset: SupportedAsset,
   candles1h: Candle[],
@@ -261,6 +264,15 @@ export function runBacktest(
           recordAndClose(pos, exit, reason, candle.time);
         }
       }
+    }
+
+    // انتهاء مدة الاحتفاظ القصوى (نفس حد المحفظة الورقية الحية): خروج بسعر إغلاق الشمعة
+    if (position && candle.time - position.entryTime >= MAX_HOLD_HOURS * 3600) {
+      const pos = position;
+      const qtyRest = pos.qty * pos.remainingRatio;
+      pos.realizedPnl += (candle.close - pos.entry) * qtyRest - pos.entryFeeTotal * pos.remainingRatio;
+      position = null;
+      recordAndClose(pos, candle.close, 'MAX_HOLD', candle.time);
     }
 
     // ─── 2) إشارة جديدة (عند عدم وجود مركز) ───

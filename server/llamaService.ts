@@ -190,7 +190,9 @@ function readDisk(): LiquidityRegime | null {
 function writeDisk(data: LiquidityRegime): void {
   try {
     if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify({ data, at: Date.now() }, null, 2), 'utf-8');
+    const tmp = `${CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ data, at: Date.now() }, null, 2), 'utf-8');
+    fs.renameSync(tmp, CACHE_FILE);
   } catch {
     // الكتابة اختيارية
   }

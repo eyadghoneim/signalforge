@@ -2146,6 +2146,27 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   assert(typeof macroGateWarning(now) === 'string' && macroGateWarning(now + 1000) === null, 'macro fallback warning is logged once per hour');
 }
 
+// ─── مراجعة Muse (Pass 3): تصنيف الماكرو، فجوات الـ fallback ───
+{
+  console.log('\n▶ Review pass 3');
+  const { categorizeEvent } = await import('../server/macroEvents');
+  const { latestContiguousRun } = await import('../server/marketData');
+  const { runBacktest: rb3 } = await import('../server/backtest');
+  const bt3 = rb3('BTC', syntheticCandles(2400, 10), { riskPercent: 1, feePercent: 0.1, cooldownCandles: 4, initialEquity: 10000, entryMinScore: 0, adxFloor: 0, slippagePercent: 0 });
+  assert(bt3.trades.every((t) => t.exitReason === 'END' || t.exitTime - t.entryTime <= 168 * 3600), 'backtest trades never exceed max hold (168h)', String(bt3.trades.length));
+  assert(categorizeEvent('Initial Jobless Claims').category !== 'NFP', 'jobless claims is not NFP');
+  assert(categorizeEvent('Initial Jobless Claims').impact === 'MEDIUM', 'jobless claims is medium impact');
+  assert(categorizeEvent('Non Farm Payrolls').category === 'NFP', 'payrolls still NFP');
+  assert(categorizeEvent('Fed Interest Rate Decision').category === 'FOMC', 'fed decision still FOMC');
+  assert(categorizeEvent('Federal Reserve Chair Speech').category === 'FOMC', 'federal reserve still FOMC');
+  assert(categorizeEvent('Unfed Feedback Index').category !== 'FOMC', 'fed matches whole word only');
+  const mk = (t: number) => ({ time: t, open: 1, high: 1, low: 1, close: 1, volume: 1 } as any);
+  const gapped = [0, 1, 2, 5, 6, 7, 8].map((i) => mk(i * 3600));
+  const run = latestContiguousRun(gapped);
+  assert(run.length === 4 && run[0].time === 5 * 3600, 'latest contiguous run keeps the newest gap-free tail');
+  assert(latestContiguousRun(gapped.slice(3)).length === 4, 'gap-free series is returned whole');
+}
+
 console.log(`\n=============================================`);
 console.log(`النتيجة: ${passed} نجح / ${failed} فشل`);
 if (failed > 0) process.exit(1);

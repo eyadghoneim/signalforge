@@ -176,7 +176,7 @@ export interface BacktestTrade {
   exitAvgPrice: number;
   qty: number;
   pnlUsd: number;
-  exitReason: 'SL' | 'TP1_SL' | 'TP2_SL' | 'TP3' | 'SELL_SIGNAL' | 'END';
+  exitReason: 'SL' | 'TP1_SL' | 'TP2_SL' | 'TP3' | 'SELL_SIGNAL' | 'MAX_HOLD' | 'END';
   signalScore: number;
 }
 
