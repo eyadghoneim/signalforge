@@ -71,20 +71,20 @@ function valueAt(p: Point, kind: 'tvl' | 'stables' | 'dex'): number | null {
   return p.totalVolume ?? null;
 }
 
-function change7d(series: Point[] | null, kind: 'tvl' | 'stables' | 'dex'): number | null {
+export function change7d(series: Point[] | null, kind: 'tvl' | 'stables' | 'dex'): number | null {
   if (!series || series.length < 9) return null;
   const now = series[series.length - 1];
-  const past = series[series.length - 2 - 7];
+  const past = series[series.length - 1 - 7];
   const vNow = valueAt(now, kind);
   const vPast = valueAt(past, kind);
   if (vNow === null || vPast === null || !vPast) return null;
   return Number((((vNow - vPast) / vPast) * 100).toFixed(2));
 }
 
-function changeOi7d(series: OiSeries[] | null): number | null {
+export function changeOi7d(series: OiSeries[] | null): number | null {
   if (!series || series.length < 9) return null;
   const now = series[series.length - 1];
-  const past = series[series.length - 2 - 7];
+  const past = series[series.length - 1 - 7];
   if (!past.value) return null;
   return Number((((now.value - past.value) / past.value) * 100).toFixed(2));
 }

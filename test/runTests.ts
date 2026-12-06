@@ -2151,6 +2151,9 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   console.log('\n▶ Review pass 3');
   const { categorizeEvent } = await import('../server/macroEvents');
   const { latestContiguousRun } = await import('../server/marketData');
+  const { changeOi7d } = await import('../server/llamaService');
+  const oiSeries = Array.from({ length: 12 }, (_, i) => ({ time: i, value: 100 + i * 10 })) as any;
+  assert(changeOi7d(oiSeries) === Number((((210 - 140) / 140) * 100).toFixed(2)), 'changeOi7d compares now with exactly 7 steps back');
   const { runBacktest: rb3 } = await import('../server/backtest');
   const bt3 = rb3('BTC', syntheticCandles(2400, 10), { riskPercent: 1, feePercent: 0.1, cooldownCandles: 4, initialEquity: 10000, entryMinScore: 0, adxFloor: 0, slippagePercent: 0 });
   assert(bt3.trades.every((t) => t.exitReason === 'END' || t.exitTime - t.entryTime <= 168 * 3600), 'backtest trades never exceed max hold (168h)', String(bt3.trades.length));
