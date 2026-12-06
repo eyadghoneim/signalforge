@@ -258,11 +258,9 @@ function evaluateCandle(acct: PaperAccount, p: PaperPosition, candle: PaperCandl
     // رفع الوقف فوراً إلى نقطة التعادل + تغطية الرسوم (True Breakeven)
     const breakevenPlusFees = p.entry * (1 + PAPER_EXECUTION.FEE_RATE * 2);
     p.stop = Math.max(p.stop, breakevenPlusFees);
-    // Same-candle ambiguity (same worst-case rule as the backtest): if this candle's low
-    // Fill model: worst-case path = high first, then a fall through the stop, so no opening gap is
-    // priced in; fill at stop minus stop slippage. The normal stop path (stop set before the candle)
-    // still fills at min(open, stop - slippage) for real gaps.
-    // also reaches the new break-even stop, assume the remainder was stopped out.
+    // Same-candle ambiguity (same worst-case rule as the backtest): if this candle's low also reaches the
+    // new break-even stop, assume high first, then a fall through the stop, so the remainder is stopped
+    // out. No opening gap is priced in; fill at the stop minus stop slippage.
     if (candle.low <= p.stop) {
       const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
       closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
@@ -295,9 +293,8 @@ function evaluateCandle(acct: PaperAccount, p: PaperPosition, candle: PaperCandl
     const trail = p.trailPeak - p.atrEntry * offset;
     if (trail > p.stop) p.stop = round2(trail);
   }
-  // Same-candle ambiguity for the trail (same worst case as the backtest).
-  // Fill model as for TP1: worst-case path (high first, then a fall through the raised stop), so no
-  // opening gap is priced in; fill at the stop minus stop slippage.
+  // Same-candle ambiguity for the trail: same worst case as above (high first, then a fall through the
+  // raised stop); fill at the stop minus stop slippage.
   if (p.stop > stopAtCandleStart && candle.low <= p.stop) {
     const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
     closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
