@@ -56,12 +56,13 @@ import {
   verdictLabel,
 } from './telegram';
 import { computeAttributionSummary, updateOutcomes } from './attribution';
+import type { PaperProtectionState } from './protection';
 import { choppyCooldownState, clampProtection, currentExposure, evaluateCircuitBreaker, findExpiredSignals, protectionVerdict, utcDayStart } from './protection';
 import { computeLearningState, diffLessons } from './learning';
 import { getOpenInterestChange24h } from './oiFactor';
 import { getFearGreedIndex } from './fng';
 import { getTopDexPairs } from './dexscreener';
-import { getMacroCalendar, getMacroCalendarAsync } from './macroEvents';
+import { getMacroCalendar, getMacroCalendarAsync, getMacroGateStatus, macroGateWarning } from './macroEvents';
 import { getOrderBookDepth } from './orderBookDepth';
 import { analyzeElliottWave } from '../shared/elliottWave';
 import { closeCcxtExchangePool } from './ccxtProvider';
@@ -78,6 +79,8 @@ import {
   snapshotPaperAccount,
   diffPaperEvents,
   PAPER_INITIAL_EQUITY,
+  PAPER_RISK_PERCENT,
+  paperLoadWarning,
   type PaperAccount,
   type PaperCandle,
 } from './paperTrading';
@@ -90,7 +93,9 @@ dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const IS_DEV = process.env.NODE_ENV !== 'production';
+// Fail closed: anything other than an explicit development run is treated as production
+// (security headers on, no local admin bypass, no Vite dev middleware). `npm run dev` passes --dev.
+const IS_DEV = process.env.NODE_ENV === 'development' || process.argv.includes('--dev');
 const VERSION = '3.1.1';
 
 app.disable('x-powered-by');
@@ -196,7 +201,9 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
   // Local bypass is development-only. Production must fail closed even when a proxy
   // reports a loopback address or forwards a spoofed X-Forwarded-For value.
   if (!token) {
-    const remote = req.ip || req.socket.remoteAddress || '';
+    // The raw socket address, never req.ip: with trust proxy, req.ip comes from X-Forwarded-For
+    // and a client can spoof it.
+    const remote = req.socket.remoteAddress || '';
     if (IS_DEV && LOCAL_ADDRS.has(remote)) return next();
     res.status(401).json({ ok: false, error: 'Unauthorized: Admin token required' });
     return;
@@ -225,8 +232,8 @@ app.get('/api/health', (_req, res) => {
   const protection = loadConfig().protection;
   const signals = listSignals(500);
   const now = Date.now();
-  const breaker = evaluateCircuitBreaker(signals, protection, now);
-  const exposure = currentExposure(signals, protection);
+  const breaker = evaluateCircuitBreaker(signals, protection, now, paperProtectionState());
+  const exposure = currentExposure(signals, protection, paperProtectionState().openAssets);
   const choppy = choppyCooldownState(paperAccount.closed, protection.choppyLossStreak, protection.choppyCooldownHours, now);
   const persistence = getPersistenceHealth();
   res.json({
@@ -239,6 +246,8 @@ app.get('/api/health', (_req, res) => {
     lastPersistenceError: persistence.lastError,
     paperEnginePaused,
     lastScanAt,
+    macroGate: getMacroGateStatus(),
+    paperLoadWarning,
     uptimeSec: Math.round((Date.now() - startedAt) / 1000),
     protection: {
       breakerTripped: breaker.tripped,
@@ -529,6 +538,10 @@ app.post('/api/backtest', requireAdmin, async (req, res) => {
   }
   heavyJobRunning = true;
   const days = Math.min(1095, Math.max(90, Number(body.days) || 365));
+  if (body.walkforward && days * 24 < 2400) {
+    heavyJobRunning = false;
+    return res.status(400).json({ ok: false, error: `Walk-forward needs at least 100 days (2400 hourly candles); got days=${days}` });
+  }
   try {
     const candles = await getHistoricalCandlesDeep(asset, Math.min(30000, days * 24));
     // Heavy compute runs in a child process so health checks and other requests are not blocked.
@@ -603,7 +616,7 @@ app.get('/api/report/daily', requireReadAccess, async (_req, res) => {
       engine: {
         signature: ENGINE_SIGNATURE,
         version: VERSION,
-        breakerTripped: evaluateCircuitBreaker(listSignals(500), config.protection, Date.now()).tripped,
+        breakerTripped: evaluateCircuitBreaker(listSignals(500), config.protection, Date.now(), paperProtectionState()).tripped,
         protection: config.protection,
       },
       market: {
@@ -648,7 +661,30 @@ app.get('/api/providers', (_req, res) => {
   res.json({ ok: true, providers });
 });
 
-app.get('/api/config', (_req, res) => {
+// Public callers only learn whether admin is required and the engine state. The full settings
+// (gates, protection, Telegram status) need the admin token.
+function hasValidAdminToken(req: express.Request): boolean {
+  const config = loadConfig();
+  const token = (process.env.BOT_ADMIN_TOKEN || config.adminToken || '').trim();
+  if (!token) return IS_DEV && LOCAL_ADDRS.has(req.socket.remoteAddress || '');
+  const provided = String(req.headers['x-bot-admin-token'] || '').trim();
+  return provided.length === token.length && timingSafeEqual(Buffer.from(provided), Buffer.from(token));
+}
+
+app.get('/api/config', (req, res) => {
+  if (!hasValidAdminToken(req)) {
+    const c = loadConfig();
+    res.json({
+      ok: true,
+      limited: true,
+      config: {
+        adminRequired: Boolean(c.adminToken || process.env.BOT_ADMIN_TOKEN),
+        paperEnginePaused,
+        scanIntervalSeconds: c.scanIntervalSeconds,
+      },
+    });
+    return;
+  }
   const config = loadConfig();
   const activeToken = config.telegramToken || process.env.TELEGRAM_BOT_TOKEN || '';
   const activeChatId = config.telegramChatId || process.env.TELEGRAM_CHAT_ID || '';
@@ -757,7 +793,19 @@ let scanCycle = 0;
 // ─── المحفظة الورقية: حالة حية تُحمَّل من القرص عند الإقلاع ───
 let paperAccount: PaperAccount = loadPaperAccount();
 // آخر شموع 1h مكتملة لكل أصل (لتسيير الصفقات بدون تسرب داخل نفس الشمعة)
+function paperProtectionState(): PaperProtectionState {
+  const closedAtMs = (t: { closedAt: number }) => t.closedAt;
+  return {
+    openAssets: paperAccount.open.map((p) => p.asset),
+    closed: paperAccount.closed.map((t) => ({ closedAt: closedAtMs(t), pnlUsd: t.pnlUsd })),
+    riskUsdPerR: Math.max(0, (paperAccount.startingEquity + paperAccount.realizedPnl) * (PAPER_RISK_PERCENT / 100)),
+  };
+}
+
 const lastPaperCandles = new Map<SupportedAsset, PaperCandle>();
+// Closed 1h candles per asset (newest last). Replayed against open paper positions so a delayed
+// scan cannot skip a stop or target that was hit in between.
+const lastPaperSeries = new Map<SupportedAsset, PaperCandle[]>();
 let paperEnginePaused = false;
 
 function telegramRuntimeConfig(): { enabled: boolean; token: string; chatId: string } {
@@ -1038,7 +1086,7 @@ async function runScanCycle(): Promise<void> {
     } catch {
       // non-fatal
     }
-    const breaker = evaluateCircuitBreaker(signalsNow, protection, nowMs);
+    const breaker = evaluateCircuitBreaker(signalsNow, protection, nowMs, paperProtectionState());
     if (breaker.tripped && lastBreakerAlertDay !== utcDayStart(nowMs)) {
       lastBreakerAlertDay = utcDayStart(nowMs);
       appendLog('WARN', `CIRCUIT BREAKER: ${breaker.realizedR}R today (limit -${breaker.limit}R) - new BUY signals refused until next UTC day`);
@@ -1060,6 +1108,10 @@ async function runScanCycle(): Promise<void> {
       ]).catch(() => [null, null]),
       getMacroCalendarAsync().catch(() => null),
     ]);
+    {
+      const macroWarn = macroGateWarning();
+      if (macroWarn) appendLog('WARN', macroWarn);
+    }
     try {
       const [btcH4, btcD1] = btcCandlesResult;
       const btcHtf = btcH4 ? computeHtfSnapshot(btcH4) : null;
@@ -1102,6 +1154,13 @@ async function runScanCycle(): Promise<void> {
             time: lastClosed.time,
           });
         }
+        lastPaperSeries.set(
+          asset,
+          candles1h
+            .slice(0, -1)
+            .slice(-240)
+            .map((c) => ({ open: c.open, high: c.high, low: c.low, close: c.close, time: c.time })),
+        );
         // نفس قاعدة computeSignalFor: القرار على شموع مقفولة فقط — لا إعادة رسم داخل الشمعة.
         const closedCandles = candles1h.length > 1 ? candles1h.slice(0, -1) : candles1h;
         const snapshot = computeSnapshot(closedCandles);
@@ -1153,7 +1212,7 @@ async function runScanCycle(): Promise<void> {
 
         // Capital protection: refuse BUY candidates when breaker tripped or exposure cap is full.
         if (eligible && signal.spotAction === 'SPOT_BUY' && !gateBlocked) {
-          const verdict = protectionVerdict(signalsNow, protection, asset, Date.now(), paperAccount.closed);
+          const verdict = protectionVerdict(signalsNow, protection, asset, Date.now(), paperAccount.closed, paperProtectionState());
           if (!verdict.allow) {
             appendLog('WARN', `${asset}: ${signal.signalType} REFUSED by ${verdict.reason} @ ${signal.entryPrice}`);
             continue;
@@ -1233,9 +1292,10 @@ async function runScanCycle(): Promise<void> {
             // فشل مزود → نُبقي آخر سعر معروف
           }
         }
-        const candleMap: Partial<Record<SupportedAsset, PaperCandle>> = {};
+        const candleMap: Partial<Record<SupportedAsset, PaperCandle | PaperCandle[]>> = {};
         for (const a of lastPaperCandles.keys()) {
-          candleMap[a] = lastPaperCandles.get(a) as PaperCandle;
+          const series = lastPaperSeries.get(a);
+          candleMap[a] = series && series.length > 0 ? series : (lastPaperCandles.get(a) as PaperCandle);
         }
         paperAccount = markToMarket(paperAccount, prices, candleMap, Date.now(), protection.paperMaxHoldHours);
         savePaperAccount(paperAccount);

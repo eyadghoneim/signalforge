@@ -48,6 +48,27 @@ function isActionableOpenBuy(s: StoredSignal): boolean {
   return !s.protectionExpired && !s.isGateBlocked && s.spotAction === 'SPOT_BUY' && s.outcomes.resolution === 'OPEN';
 }
 
+/** Real paper-account facts, so protection does not rely only on hypothetical signal outcomes. */
+export interface PaperProtectionState {
+  /** Assets with an open paper position right now. */
+  openAssets: string[];
+  /** Realized paper PnL (USD) for closed trades, with close time in epoch ms. */
+  closed: { closedAt: number; pnlUsd: number }[];
+  /** Dollar risk of one R (1% of equity for the paper account). */
+  riskUsdPerR: number;
+}
+
+/** Realized paper PnL today (UTC day) in R units, from actual closed paper trades. */
+export function paperDayRealizedR(paper: PaperProtectionState, nowMs: number): number {
+  if (!(paper.riskUsdPerR > 0)) return 0;
+  const start = utcDayStart(nowMs);
+  let usd = 0;
+  for (const t of paper.closed) {
+    if (Number.isFinite(t.closedAt) && t.closedAt >= start && t.closedAt <= nowMs && Number.isFinite(t.pnlUsd)) usd += t.pnlUsd;
+  }
+  return Number((usd / paper.riskUsdPerR).toFixed(2));
+}
+
 export interface DailyPnLR {
   realizedR: number;
   resolvedToday: number;
@@ -107,9 +128,16 @@ function unrealizedAdverseR(signals: StoredSignal[]): number {
   return r;
 }
 
-export function evaluateCircuitBreaker(signals: StoredSignal[], config: ProtectionConfig, nowMs: number): BreakerState {
+export function evaluateCircuitBreaker(
+  signals: StoredSignal[],
+  config: ProtectionConfig,
+  nowMs: number,
+  paper?: PaperProtectionState,
+): BreakerState {
   const pnl = dayRealizedR(signals, nowMs);
   const unrealizedR = -unrealizedAdverseR(signals);
+  // With a real paper account, use the worse of the signal-based and the actual paper result.
+  if (paper) pnl.realizedR = Math.min(pnl.realizedR, paperDayRealizedR(paper, nowMs));
   const totalR = pnl.realizedR + unrealizedR;
   return {
     tripped: totalR <= -Math.abs(config.dailyLossLimitR),
@@ -130,10 +158,16 @@ export interface ExposureState {
   hasEthLong: boolean;
 }
 
-export function currentExposure(signals: StoredSignal[], config: ProtectionConfig): ExposureState {
+export function currentExposure(signals: StoredSignal[], config: ProtectionConfig, paperOpenAssets: string[] = []): ExposureState {
   const openAssets = new Set<string>();
   let hasBtcLong = false;
   let hasEthLong = false;
+  // Open paper positions count even when their originating signal is old or expired.
+  for (const a of paperOpenAssets) {
+    openAssets.add(a);
+    if (a === 'BTC') hasBtcLong = true;
+    if (a === 'ETH') hasEthLong = true;
+  }
   for (const s of signals) {
     if (!isActionableOpenBuy(s)) continue;
     // Exposure is a position count, not a signal-history count. Repeated BUY
@@ -148,9 +182,15 @@ export function currentExposure(signals: StoredSignal[], config: ProtectionConfi
 }
 
 /** Exposure after a candidate BUY on the given asset would be opened. */
-export function projectedExposure(signals: StoredSignal[], config: ProtectionConfig, candidateAsset: string): number {
-  const cur = currentExposure(signals, config);
-  const candidateAlreadyOpen = signals.some((s) => isActionableOpenBuy(s) && s.asset === candidateAsset);
+export function projectedExposure(
+  signals: StoredSignal[],
+  config: ProtectionConfig,
+  candidateAsset: string,
+  paperOpenAssets: string[] = [],
+): number {
+  const cur = currentExposure(signals, config, paperOpenAssets);
+  const candidateAlreadyOpen =
+    paperOpenAssets.includes(candidateAsset) || signals.some((s) => isActionableOpenBuy(s) && s.asset === candidateAsset);
   const nextOpenCount = cur.openCount + (candidateAlreadyOpen ? 0 : 1);
   const nextHasBtcLong = cur.hasBtcLong || candidateAsset === 'BTC';
   const nextHasEthLong = cur.hasEthLong || candidateAsset === 'ETH';
@@ -243,22 +283,24 @@ export function protectionVerdict(
   candidateAsset: string,
   nowMs: number,
   paperTrades: PaperClosedTrade[] = [],
+  paper?: PaperProtectionState,
 ): { allow: boolean; reason: ProtectionBlockReason | null; breaker: BreakerState; projected: number } {
-  const breaker = evaluateCircuitBreaker(signals, config, nowMs);
+  const breaker = evaluateCircuitBreaker(signals, config, nowMs, paper);
+  const paperAssets = paper?.openAssets ?? [];
   if (breaker.tripped) {
-    return { allow: false, reason: 'CIRCUIT_BREAKER', breaker, projected: currentExposure(signals, config).effectiveExposure };
+    return { allow: false, reason: 'CIRCUIT_BREAKER', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   if (choppyCooldownActive(paperTrades, config.choppyLossStreak, config.choppyCooldownHours, nowMs)) {
-    return { allow: false, reason: 'CHOPPY_COOLDOWN', breaker, projected: currentExposure(signals, config).effectiveExposure };
+    return { allow: false, reason: 'CHOPPY_COOLDOWN', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   const slCount = stoplossGuardCount(signals, candidateAsset, config.stoplossGuardHours, nowMs);
   if (slCount >= config.stoplossGuardMax) {
-    return { allow: false, reason: 'STOPLOSS_GUARD', breaker, projected: currentExposure(signals, config).effectiveExposure };
+    return { allow: false, reason: 'STOPLOSS_GUARD', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   if (lossCooldownActive(signals, candidateAsset, config.lossCooldownHours, nowMs)) {
-    return { allow: false, reason: 'LOSS_COOLDOWN', breaker, projected: currentExposure(signals, config).effectiveExposure };
+    return { allow: false, reason: 'LOSS_COOLDOWN', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
-  const projected = projectedExposure(signals, config, candidateAsset);
+  const projected = projectedExposure(signals, config, candidateAsset, paperAssets);
   if (projected > config.maxConcurrentSignals) {
     return { allow: false, reason: 'EXPOSURE_CAP', breaker, projected };
   }

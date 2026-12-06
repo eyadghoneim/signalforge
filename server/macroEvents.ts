@@ -384,6 +384,35 @@ export function getMacroCalendar(now: number = Date.now(), explicitAnchor?: numb
   };
 }
 
+/** Whether the macro blackout gate has live data, or is running on the display-only reference schedule. */
+export function getMacroGateStatus(now: number = Date.now()): {
+  mode: 'live' | 'reference_fallback';
+  gateEnforced: boolean;
+  lastLiveFetchAt: number | null;
+  lastAttemptAt: number | null;
+  note: string;
+} {
+  const live = Boolean(cachedLiveEvents && cachedLiveEvents.length > 0);
+  return {
+    mode: live ? 'live' : 'reference_fallback',
+    gateEnforced: live,
+    lastLiveFetchAt: lastFetchTime || null,
+    lastAttemptAt: lastAttemptTime || null,
+    note: live
+      ? `live calendar, last fetched ${Math.round((now - lastFetchTime) / 60000)} min ago`
+      : 'live calendar unavailable: macro blackout gate is NOT blocking trades (reference schedule is display-only)',
+  };
+}
+
+let lastMacroFallbackWarnAt = 0;
+/** Log a rate-limited WARN while the macro gate is running without live data. */
+export function macroGateWarning(now: number = Date.now()): string | null {
+  if (getMacroGateStatus(now).gateEnforced) return null;
+  if (now - lastMacroFallbackWarnAt < 3600_000) return null;
+  lastMacroFallbackWarnAt = now;
+  return 'Macro gate fail-open: live economic calendar unavailable, blackout windows are not blocking BUY signals';
+}
+
 async function refreshLiveCalendarInBackground(): Promise<void> {
   if (isFetching) return;
   isFetching = true;

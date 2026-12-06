@@ -29,5 +29,5 @@ echo   Close it with Ctrl+C or by closing this window
 echo ============================================================
 echo.
 start "" "http://localhost:3000"
-npx tsx server/index.ts
+npx tsx server/index.ts --dev
 pause

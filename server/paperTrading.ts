@@ -47,6 +47,8 @@ export interface PaperPosition {
   tp2Taken: boolean;
   atrEntry: number;
   trailPeak: number;
+  /** Time (epoch s) of the newest candle already evaluated for this position. */
+  lastEvalSec?: number;
 }
 
 export interface PaperTrade {
@@ -228,110 +230,118 @@ export function closeBySellSignal(acct: PaperAccount, asset: SupportedAsset, pri
   return acct;
 }
 
-/** يسير كل المراكز بآخر شمعة — وقف أولاً (متحفظ) ثم سلم الأهداف ثم الإيقاف المتحرك. */
+/**
+ * Evaluate one closed candle against one open position (stop first, then the target ladder,
+ * then the trailing stop). Returns true while the position is still open.
+ */
+function evaluateCandle(acct: PaperAccount, p: PaperPosition, candle: PaperCandle, price: number, nowMs: number): boolean {
+  const stopAtCandleStart = p.stop;
+  // 1) الوقف أولاً (متحفظ — نفس ترتيب الباك تست بالضبط) بانزلاق الثوابت
+  if (candle.low <= p.stop) {
+    const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
+    const exit = Math.min(candle.open, p.stop - slippage);
+    closeRemainder(acct, p, exit, 'SL', nowMs);
+    return false;
+  }
+
+  // 2) جني TP1 ثم TP2 (كميات ثابتة من الكمية الأصلية)
+  if (!p.tp1Taken && candle.high >= p.tp1) {
+    const out = p.qtyOpen * TP1_RATIO;
+    const fillPrice = sellFillPrice(p.tp1);
+    const proceeds = fillPrice * out;
+    const exitFee = feeFor(proceeds);
+    p.qty = round8(Math.max(0, p.qty - out));
+    p.feesPaid = round2((p.feesPaid ?? 0) + exitFee);
+    p.pnlAccum = round2(p.pnlAccum + (fillPrice - p.entry) * out - exitFee);
+    acct.cash = round2(acct.cash + proceeds - exitFee);
+    p.tp1Taken = true;
+    // رفع الوقف فوراً إلى نقطة التعادل + تغطية الرسوم (True Breakeven)
+    const breakevenPlusFees = p.entry * (1 + PAPER_EXECUTION.FEE_RATE * 2);
+    p.stop = Math.max(p.stop, breakevenPlusFees);
+    // Same-candle ambiguity (same worst-case rule as the backtest): if this candle's low
+    // Fill model: worst-case path = high first, then a fall through the stop, so no opening gap is
+    // priced in; fill at stop minus stop slippage. The normal stop path (stop set before the candle)
+    // still fills at min(open, stop - slippage) for real gaps.
+    // also reaches the new break-even stop, assume the remainder was stopped out.
+    if (candle.low <= p.stop) {
+      const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
+      closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
+      return false;
+    }
+  }
+  if (p.tp1Taken && !p.tp2Taken && candle.high >= p.tp2) {
+    const out = p.qtyOpen * TP2_RATIO;
+    const fillPrice = sellFillPrice(p.tp2);
+    const proceeds = fillPrice * out;
+    const exitFee = feeFor(proceeds);
+    p.qty = round8(Math.max(0, p.qty - out));
+    p.feesPaid = round2((p.feesPaid ?? 0) + exitFee);
+    p.pnlAccum = round2(p.pnlAccum + (fillPrice - p.entry) * out - exitFee);
+    acct.cash = round2(acct.cash + proceeds - exitFee);
+    p.tp2Taken = true;
+  }
+
+  // 3) الهدف الثالث: قفل الكمية المتبقية كاملة (يُقيَّم بعد تجهيز أي جني في نفس الشمعة)
+  if (p.tp2Taken && p.tp3 > 0 && candle.high >= p.tp3) {
+    closeRemainder(acct, p, p.tp3, 'TP3', nowMs);
+    return false;
+  }
+
+  // 5) وقف متحرك مدرّج ذكي (Trailing Stop Loss) لتأمين الأرباح تصاعدياً
+  p.trailPeak = Math.max(p.trailPeak, candle.high);
+  const profitAtr = p.atrEntry > 0 ? (p.trailPeak - p.entry) / p.atrEntry : 0;
+  if (profitAtr >= TRAILING.ACTIVATE_AFTER_ATR || p.tp1Taken) {
+    const offset = (p.tp2Taken || profitAtr >= TRAILING.TIGHT_AFTER_ATR) ? TRAILING.TIGHT_OFFSET_ATR : TRAILING.OFFSET_ATR;
+    const trail = p.trailPeak - p.atrEntry * offset;
+    if (trail > p.stop) p.stop = round2(trail);
+  }
+  // Same-candle ambiguity for the trail (same worst case as the backtest).
+  // Fill model as for TP1: worst-case path (high first, then a fall through the raised stop), so no
+  // opening gap is priced in; fill at the stop minus stop slippage.
+  if (p.stop > stopAtCandleStart && candle.low <= p.stop) {
+    const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
+    closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
+    return false;
+  }
+  void price;
+  return true;
+}
+
+/**
+ * يسير كل المراكز بالشموع المقفولة — وقف أولاً (متحفظ) ثم سلم الأهداف ثم الإيقاف المتحرك.
+ * `candles` can be one candle per asset (legacy) or the closed-candle series per asset: every
+ * candle newer than the position's last evaluated candle is replayed in order, so a scan that
+ * was delayed (sleep, outage) does not skip a stop or target hit in between.
+ */
 export function markToMarket(
   acct: PaperAccount,
   prices: Partial<Record<SupportedAsset, number>>,
-  candles: Partial<Record<SupportedAsset, PaperCandle>>,
+  candles: Partial<Record<SupportedAsset, PaperCandle | PaperCandle[]>>,
   nowMs: number,
   maxHoldHours = DEFAULT_PROTECTION.paperMaxHoldHours,
 ): PaperAccount {
   const surviving: PaperPosition[] = [];
   for (const p of acct.open) {
-    const candle = candles[p.asset];
+    const raw = candles[p.asset];
+    const series = (Array.isArray(raw) ? raw : raw ? [raw] : []).slice().sort((a, b) => a.time - b.time);
     const price = prices[p.asset] ?? p.entry;
     const holdExpired = maxHoldHours > 0 && nowMs - p.openedAtSec * 1000 >= maxHoldHours * 3600_000;
-    const hasNewCandle = Boolean(candle && candle.time > p.openedAtSec);
     // Do not evaluate price targets on the opening candle. A time limit still
     // closes at the current mark when no newer candle is available.
-    if (!hasNewCandle) {
-      if (holdExpired) {
-        closeRemainder(acct, p, price, 'TIME', nowMs);
-        continue;
-      }
-      surviving.push(p);
-      continue;
+    const fromSec = Math.max(p.openedAtSec, p.lastEvalSec ?? 0);
+    const todo = Array.isArray(raw) ? series.filter((c) => c.time > fromSec) : series.filter((c) => c.time > p.openedAtSec);
+    let alive = true;
+    for (const candle of todo) {
+      alive = evaluateCandle(acct, p, candle, price, nowMs);
+      if (!alive) break;
+      p.lastEvalSec = Math.max(p.lastEvalSec ?? 0, candle.time);
     }
-    if (!candle) {
-      surviving.push(p);
-      continue;
-    }
-
-    const stopAtCandleStart = p.stop;
-    // 1) الوقف أولاً (متحفظ — نفس ترتيب الباك تست بالضبط) بانزلاق الثوابت
-    if (candle.low <= p.stop) {
-      const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
-      const exit = Math.min(candle.open, p.stop - slippage);
-      closeRemainder(acct, p, exit, 'SL', nowMs);
-      continue;
-    }
-
-    // 2) جني TP1 ثم TP2 (كميات ثابتة من الكمية الأصلية)
-    if (!p.tp1Taken && candle.high >= p.tp1) {
-      const out = p.qtyOpen * TP1_RATIO;
-      const fillPrice = sellFillPrice(p.tp1);
-      const proceeds = fillPrice * out;
-      const exitFee = feeFor(proceeds);
-      p.qty = round8(Math.max(0, p.qty - out));
-      p.feesPaid = round2((p.feesPaid ?? 0) + exitFee);
-      p.pnlAccum = round2(p.pnlAccum + (fillPrice - p.entry) * out - exitFee);
-      acct.cash = round2(acct.cash + proceeds - exitFee);
-      p.tp1Taken = true;
-      // رفع الوقف فوراً إلى نقطة التعادل + تغطية الرسوم (True Breakeven)
-      const breakevenPlusFees = p.entry * (1 + PAPER_EXECUTION.FEE_RATE * 2);
-      p.stop = Math.max(p.stop, breakevenPlusFees);
-      // Same-candle ambiguity (same worst-case rule as the backtest): if this candle's low
-      // Fill model: worst-case path = high first, then a fall through the stop, so no opening gap is
-      // priced in; fill at stop minus stop slippage. The normal stop path (stop set before the candle)
-      // still fills at min(open, stop - slippage) for real gaps.
-      // also reaches the new break-even stop, assume the remainder was stopped out.
-      if (candle.low <= p.stop) {
-        const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
-        closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
-        continue;
-      }
-    }
-    if (p.tp1Taken && !p.tp2Taken && candle.high >= p.tp2) {
-      const out = p.qtyOpen * TP2_RATIO;
-      const fillPrice = sellFillPrice(p.tp2);
-      const proceeds = fillPrice * out;
-      const exitFee = feeFor(proceeds);
-      p.qty = round8(Math.max(0, p.qty - out));
-      p.feesPaid = round2((p.feesPaid ?? 0) + exitFee);
-      p.pnlAccum = round2(p.pnlAccum + (fillPrice - p.entry) * out - exitFee);
-      acct.cash = round2(acct.cash + proceeds - exitFee);
-      p.tp2Taken = true;
-    }
-
-    // 3) الهدف الثالث: قفل الكمية المتبقية كاملة (يُقيَّم بعد تجهيز أي جني في نفس الشمعة)
-    if (p.tp2Taken && p.tp3 > 0 && candle.high >= p.tp3) {
-      closeRemainder(acct, p, p.tp3, 'TP3', nowMs);
-      continue;
-    }
-
+    if (!alive) continue;
     // 4) خروج بالزمن إذا انتهت أقصى فترة احتفاظ
     if (holdExpired) {
       closeRemainder(acct, p, price, 'TIME', nowMs);
       continue;
     }
-
-    // 5) وقف متحرك مدرّج ذكي (Trailing Stop Loss) لتأمين الأرباح تصاعدياً
-    p.trailPeak = Math.max(p.trailPeak, candle.high);
-    const profitAtr = p.atrEntry > 0 ? (p.trailPeak - p.entry) / p.atrEntry : 0;
-    if (profitAtr >= TRAILING.ACTIVATE_AFTER_ATR || p.tp1Taken) {
-      const offset = (p.tp2Taken || profitAtr >= TRAILING.TIGHT_AFTER_ATR) ? TRAILING.TIGHT_OFFSET_ATR : TRAILING.OFFSET_ATR;
-      const trail = p.trailPeak - p.atrEntry * offset;
-      if (trail > p.stop) p.stop = round2(trail);
-    }
-    // Same-candle ambiguity for the trail (same worst case as the backtest).
-    // Fill model as for TP1: worst-case path (high first, then a fall through the raised stop), so no
-    // opening gap is priced in; fill at the stop minus stop slippage.
-    if (p.stop > stopAtCandleStart && candle.low <= p.stop) {
-      const slippage = p.atrEntry * STRATEGY_RISK_MULTIPLIERS.STOP_SLIPPAGE_ATR;
-      closeRemainder(acct, p, p.stop - slippage, 'SL', nowMs);
-      continue;
-    }
-
     surviving.push(p);
   }
   acct.open = surviving;
@@ -353,14 +363,31 @@ export function loadPaperAccount(): PaperAccount {
   if (durable) return durable.loadPaperAccount(defaultPaperAccount());
   try {
     if (fs.existsSync(PAPER_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(PAPER_FILE, 'utf-8')) as PaperAccount;
-      if (typeof parsed?.cash === 'number' && Array.isArray(parsed?.open)) return parsed;
+      const raw = fs.readFileSync(PAPER_FILE, 'utf-8');
+      try {
+        const parsed = JSON.parse(raw) as PaperAccount;
+        if (typeof parsed?.cash === 'number' && Array.isArray(parsed?.open)) return parsed;
+      } catch {
+        // fall through to the corrupt-file handling below
+      }
+      // Never reset to a fresh 10,000 silently: keep the damaged file for inspection and say so loudly.
+      const backup = `${PAPER_FILE}.corrupt.${Date.now()}`;
+      try {
+        fs.renameSync(PAPER_FILE, backup);
+      } catch {
+        // best effort
+      }
+      console.error(`[paper] ERROR: ${PAPER_FILE} is corrupt or invalid. Moved to ${backup}; starting a fresh paper account.`);
+      paperLoadWarning = `paper.json was corrupt; moved to ${path.basename(backup)} and the paper account was reset`;
     }
-  } catch {
-    // ملف تالف → حساب جديد نظيف
+  } catch (e) {
+    console.error('[paper] ERROR: could not read paper.json:', e instanceof Error ? e.message : String(e));
   }
   return defaultPaperAccount();
 }
+
+/** Set when the local paper file was damaged at startup; surfaced in /api/health. */
+export let paperLoadWarning: string | null = null;
 
 export function savePaperAccount(acct: PaperAccount): void {
   const durable = getDurablePersistence();

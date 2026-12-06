@@ -29,10 +29,21 @@ export default function SettingsPanel({ onSaved, lang }: { onSaved: () => void; 
   const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  useEffect(() => {
+  // Settings are only loaded with a valid admin token. Until then the form shows defaults and
+  // saving is disabled, so defaults can never overwrite the real configuration.
+  const [loaded, setLoaded] = useState(false);
+
+  const loadSettings = () => {
     void (async () => {
       try {
         const res = await api.config();
+        if ((res as { limited?: boolean }).limited) {
+          setLoaded(false);
+          setMessage({ ok: false, text: lang === 'ar' ? 'أدخل رمز الأدمن لتحميل الإعدادات.' : 'Enter the admin token to load settings.' });
+          return;
+        }
+        setLoaded(true);
+        setMessage(null);
         setConfig(res.config);
         setIntervalInput(res.config.scanIntervalSeconds);
         setGates({ ...res.config.gates, btcMacro: res.config.gates.btcMacro ?? true, macro: res.config.gates.macro ?? true });
@@ -58,9 +69,12 @@ export default function SettingsPanel({ onSaved, lang }: { onSaved: () => void; 
         setMessage({ ok: false, text: e instanceof Error ? e.message : String(e) });
       }
     })();
-  }, []);
+  };
+
+  useEffect(loadSettings, []);
 
   const save = async () => {
+    if (!loaded) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -157,6 +171,12 @@ export default function SettingsPanel({ onSaved, lang }: { onSaved: () => void; 
             type="password"
             value={adminTokenInput}
             onChange={(e) => setAdminTokenInput(e.target.value)}
+            onBlur={() => {
+              if (adminTokenInput.trim() !== getAdminToken()) {
+                setAdminToken(adminTokenInput.trim());
+                loadSettings();
+              }
+            }}
             placeholder={lang === 'ar' ? 'أدخل رمز إدارة البوت x-bot-admin-token...' : 'Enter x-bot-admin-token...'}
             className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs font-mono text-zinc-200 placeholder-zinc-600 focus:border-amber-400/50 focus:outline-none"
             dir="ltr"
@@ -434,7 +454,7 @@ export default function SettingsPanel({ onSaved, lang }: { onSaved: () => void; 
       )}
       <button
         onClick={() => void save()}
-        disabled={saving}
+        disabled={saving || !loaded}
         className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 py-2.5 text-sm font-extrabold text-zinc-950 transition hover:bg-amber-300 disabled:opacity-50"
       >
         {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
