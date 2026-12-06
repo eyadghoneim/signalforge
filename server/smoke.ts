@@ -2,7 +2,7 @@
 // Not part of npm test (which is deterministic and offline by design).
 
 const BASE = process.env.SMOKE_BASE || 'http://localhost:3000';
-const ADMIN_TOKEN = (process.env.SMOKE_ADMIN_TOKEN || process.env.SIGNALFORGE_ADMIN_TOKEN || '').trim();
+const ADMIN_TOKEN = (process.env.SMOKE_ADMIN_TOKEN || process.env.SIGNALFORGE_ADMIN_TOKEN || process.env.BOT_ADMIN_TOKEN || '').trim();
 const AUTH: Record<string, string> = ADMIN_TOKEN ? { 'x-bot-admin-token': ADMIN_TOKEN } : {};
 let pass = 0;
 let fail = 0;
@@ -38,6 +38,9 @@ function checkProtected(name: string, r: { status: number; json: any }, cond: (j
 
 async function main(): Promise<void> {
   console.log(`Smoke against ${BASE}`);
+  if (!ADMIN_TOKEN) {
+    console.warn('  WARN: no admin token (SMOKE_ADMIN_TOKEN, SIGNALFORGE_ADMIN_TOKEN or BOT_ADMIN_TOKEN). Protected endpoints that answer 401 pass as "protected correctly" but their content is NOT checked.');
+  }
 
   let health: any = null;
   try {
