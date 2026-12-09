@@ -302,7 +302,10 @@ const joy = { active: false, dx: 0, dy: 0, id: null };
 const joyEl = document.getElementById('joystick');
 const stickEl = document.getElementById('stick');
 
-if ('ontouchstart' in window) document.body.classList.add('touch');
+if ('ontouchstart' in window) {
+  document.body.classList.add('touch');
+  document.getElementById('walkHint').innerHTML = 'امشي بالعصا اللي تحت<br>واسحب الشاشة عشان تلف';
+}
 
 let lookId = null, lookLX = 0, lookLY = 0;
 let tapInfo = null;
