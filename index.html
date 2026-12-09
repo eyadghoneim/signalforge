@@ -90,6 +90,8 @@
   .sb-new { background: #2563eb; } .sb-doing { background: #b45309; }
   .sb-review { background: #6d28d9; } .sb-done { background: #16a34a; }
   .pc-line { font-size: 13.5px; color: #334155; margin-top: 8px; }
+  .task.clickable { cursor: pointer; }
+  .task.clickable:hover { background: #f8fafc; border-color: #c7d2fe; }
   .role-badge { font-size: 11.5px; border-radius: 999px; padding: 2px 8px; background: #e2e8f0; color: #334155; }
 
   /* لوحة العضو من المشهد */
@@ -279,6 +281,12 @@
 <div class="sheet" id="personSheet">
   <button class="close">✕</button>
   <div id="personBody"></div>
+</div>
+
+<div class="sheet" id="taskSheet">
+  <button class="close">✕</button>
+  <h2>تفاصيل المهمة</h2>
+  <div id="taskBody"></div>
 </div>
 
 <div class="sheet" id="deskPanel">

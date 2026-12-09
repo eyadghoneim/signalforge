@@ -558,7 +558,7 @@ function handleTap(x, y) {
 
 
 /* ---------------- واجهة اللوحات ---------------- */
-const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet', 'personSheet'];
+const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet', 'personSheet', 'taskSheet'];
 function openSheet(id) {
   sheets.forEach(s => document.getElementById(s).classList.toggle('open', s === id));
   if (id === 'boardSheet') renderBoard();
@@ -583,17 +583,41 @@ function memberTeam(id) { const m = db.members.find(x => x.id === id); return m 
 /* ---------- كارت العضو ---------- */
 const STATUS_BADGE = { new: 'جديدة', doing: 'قيد التنفيذ', review: 'بانتظار المراجعة', done: 'مكتملة' };
 
-function personTaskDetail(t) {
+function taskDetailHtml(t, withBack) {
   return `
-    <button class="btn small gray" data-pback="1" type="button">➡ رجوع للكارت</button>
+    ${withBack ? '<button class="btn small gray" data-pback="1" type="button">➡ رجوع للكارت</button>' : ''}
     <div class="card" style="margin-top:10px">
       <div class="t-title" style="font-size:17px">${t.title}</div>
       <div class="pc-line">👤 المسؤول: <b>${memberName(t.memberId)}</b></div>
       <div class="pc-line">الحالة: <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span></div>
+      <div class="pc-line">الأولوية: <span class="prio" style="background:${PRIORITY_STYLE[t.priority] || '#64748b'}">${t.priority}</span></div>
       <div class="pc-line">📅 التسليم: <b>${t.due || 'مفيش تاريخ محدد'}</b></div>
-      ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
+      ${t.notes ? `<div class="t-notes">${t.notes}</div>` : '<div class="hint">مفيش ملاحظات</div>'}
       <div>${taskButtons(t)}</div>
     </div>`;
+}
+
+function openTaskDetail(taskId) {
+  const t = db.tasks.find(x => x.id === taskId);
+  if (!t) return;
+  const body = document.getElementById('taskBody');
+  body.innerHTML = taskDetailHtml(t, false);
+  body.onclick = async e => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const t2 = db.tasks.find(x => x.id === b.dataset.id);
+    if (!t2) return;
+    const act = b.dataset.act;
+    if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
+    const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
+    const ok = await setTaskStatus(t2.id, map[act]);
+    if (!ok) return;
+    renderBoard();
+    const t3 = db.tasks.find(x => x.id === t2.id);
+    if (t3) body.innerHTML = taskDetailHtml(t3, false);
+    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
+  };
+  openSheet('taskSheet');
 }
 
 function openPersonCard(memberId) {
@@ -628,7 +652,7 @@ function openPersonCard(memberId) {
     const row = e.target.closest('[data-ptask]');
     if (row) {
       const t = db.tasks.find(x => x.id === row.dataset.ptask);
-      if (t) { body.innerHTML = personTaskDetail(t); }
+      if (t) { body.innerHTML = taskDetailHtml(t, true); }
       return;
     }
     const b = e.target.closest('button[data-act]');
@@ -700,7 +724,7 @@ function renderBoard() {
   if (boardTab === 'done') {
     const done = db.tasks.filter(t => t.status === 'done').slice().reverse();
     board.innerHTML = done.length ? done.map(t => `
-      <div class="task">
+      <div class="task clickable" data-task="${t.id}">
         <div class="t-title">✅ ${t.title}</div>
         <div class="t-meta">${taskMeta(t)}${t.mine ? ' 📌 مهمة أحمد' : ''}</div>
         ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
@@ -718,7 +742,7 @@ function renderBoard() {
     const pr = { 'عالية': 0, 'متوسطة': 1, 'منخفضة': 2 };
     const sorted = pool.slice().sort((a, b) => (order[a.status] - order[b.status]) || ((pr[a.priority] ?? 1) - (pr[b.priority] ?? 1)));
     board.innerHTML = '<div class="cards-grid">' + (sorted.map(t => `
-      <div class="task big-card">
+      <div class="task big-card clickable" data-task="${t.id}">
         <div class="t-title">${t.title}</div>
         <div class="t-meta">${taskMeta(t)}</div>
         <div class="t-status-line">${STATUS_LABEL[t.status]}${t.mine ? ' 📌' : ''}</div>
@@ -730,7 +754,7 @@ function renderBoard() {
   board.innerHTML = STATUS.map(s => {
     const tasks = pool.filter(t => t.status === s.id);
     const cards = tasks.map(t => `
-      <div class="task">
+      <div class="task clickable" data-task="${t.id}">
         <div class="t-title">${t.title}</div>
         <div class="t-meta">${taskMeta(t)}</div>
         ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
@@ -781,7 +805,11 @@ document.getElementById('taskForm').addEventListener('submit', async e => {
 
 document.getElementById('board').addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]');
-  if (!b) return;
+  if (!b) {
+    const card = e.target.closest('.task[data-task]');
+    if (card) openTaskDetail(card.dataset.task);
+    return;
+  }
   const t = db.tasks.find(x => x.id === b.dataset.id);
   if (!t) return;
   const act = b.dataset.act;
@@ -972,7 +1000,7 @@ function openDeskPanel(deskId) {
     html += `<div class="card"><b>${member.name}</b> <span class="role-badge">${ROLE_NAMES[member.role]}</span></div>`;
     const tasks = db.tasks.filter(t => t.memberId === member.id && t.status !== 'done');
     html += tasks.length
-      ? tasks.map(t => `<div class="task"><div class="t-title">${t.title}</div><div class="t-meta">${STATUS_LABEL[t.status]} — ${taskMeta(t)}</div>${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}<div>${taskButtons(t)}</div></div>`).join('')
+      ? tasks.map(t => `<div class="task clickable" data-task="${t.id}"><div class="t-title">${t.title}</div><div class="t-meta">${STATUS_LABEL[t.status]} — ${taskMeta(t)}</div>${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}<div>${taskButtons(t)}</div></div>`).join('')
       : '<div class="hint">مفيش مهام مفتوحة</div>';
   } else {
     html += '<div class="hint">المكتب ده فاضي — ضيف عضو من لوحة الأعضاء واختارله المكتب ده.</div>';
@@ -980,7 +1008,11 @@ function openDeskPanel(deskId) {
   body.innerHTML = html;
   body.onclick = async e => {
     const b = e.target.closest('button[data-act]');
-    if (!b) return;
+    if (!b) {
+      const card = e.target.closest('.task[data-task]');
+      if (card) openTaskDetail(card.dataset.task);
+      return;
+    }
     const t = db.tasks.find(x => x.id === b.dataset.id);
     if (!t) return;
     const act = b.dataset.act;
