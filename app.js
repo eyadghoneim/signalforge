@@ -52,7 +52,7 @@ function seed() {
       { id: 'u3', name: 'نور',           team: 'hanafi',  role: 'supervisor', desk: 'h2' },
       { id: 'u4', name: 'سارة',          team: 'hanafi',  role: 'member',     desk: 'h3' },
       { id: 'u5', name: 'كريم',          team: 'hanafi',  role: 'member',     desk: 'h4' },
-      { id: 'u6', name: 'زغلول (أمينة)', team: 'muse',    role: 'manager',    desk: 'a1' },
+      { id: 'u6', name: 'زغلول (ميوز)', team: 'muse',    role: 'manager',    desk: 'a1' },
       { id: 'u7', name: 'ليلى',          team: 'muse',    role: 'supervisor', desk: 'a2' },
       { id: 'u8', name: 'عمر',           team: 'muse',    role: 'member',     desk: 'a3' },
       { id: 'u9', name: 'مريم',          team: 'muse',    role: 'member',     desk: 'a4' },
@@ -352,20 +352,20 @@ function buildDesk(d) {
 }
 DESKS.forEach(buildDesk);
 
-function buildAvatar(member) {
+function buildAvatar(member, xoff = 0) {
   const d = DESKS.find(x => x.id === member.desk);
   if (!d) return;
   const color = TEAM_COLORS[member.team];
   const g = new THREE.Group();
-  g.position.set(d.x, 0, d.z + 1.15);
+  g.position.set(d.x + xoff, 0, d.z + 1.15);
 
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.75, 6, 14), new THREE.MeshStandardMaterial({ color }));
   body.position.y = 1.0; g.add(body);
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 20, 16), new THREE.MeshStandardMaterial({ color: 0xf5d0b0 }));
   head.position.y = 1.85; g.add(head);
 
-  const lbl = makeLabel(member.name + ' — ' + ROLE_NAMES[member.role], { bg: 'rgba(15,23,42,0.9)', scale: 2.2, fs: 46 });
-  lbl.position.set(0, 2.5, 0); g.add(lbl);
+  const lbl = makeLabel(member.name + ' — ' + ROLE_NAMES[member.role], { bg: 'rgba(15,23,42,0.9)', scale: 2.0, fs: 46 });
+  lbl.position.set(0, 2.5 + Math.abs(xoff) * 0.35, 0); g.add(lbl);
 
   g.traverse(o => { o.userData.deskId = member.desk; });
   clickable.push(g);
@@ -380,7 +380,15 @@ function syncAvatars() {
     if (i >= 0) clickable.splice(i, 1);
   });
   for (const k in avatarGroups) delete avatarGroups[k];
-  db.members.filter(m => m.desk).forEach(buildAvatar);
+  const perDesk = {};
+  db.members.filter(m => m.desk).forEach(m => {
+    perDesk[m.desk] = perDesk[m.desk] || [];
+    perDesk[m.desk].push(m);
+  });
+  for (const deskId in perDesk) {
+    const group = perDesk[deskId];
+    group.forEach((m, i) => buildAvatar(m, (i - (group.length - 1) / 2) * 0.95));
+  }
 }
 
 /* ---------------- أوضة الاجتماعات (نص المكتب) ---------------- */
@@ -587,6 +595,13 @@ function taskButtons(t) {
 let boardTab = 'team'; // team | ahmed
 document.getElementById('tabTeam').addEventListener('click', () => { boardTab = 'team'; renderBoard(); });
 document.getElementById('tabAhmed').addEventListener('click', () => { boardTab = 'ahmed'; renderBoard(); });
+document.getElementById('tabDaily').addEventListener('click', () => { boardTab = 'daily'; renderBoard(); });
+document.getElementById('tabDone').addEventListener('click', () => { boardTab = 'done'; renderBoard(); });
+document.getElementById('btnClientView').addEventListener('click', () => {
+  const on = document.body.classList.toggle('client-view');
+  document.getElementById('btnClientView').classList.toggle('active', on);
+  toast(on ? 'وضع العرض للعميل 👔 — قراءة بس، من غير أزرار تعديل' : 'رجعنا للوضع العادي');
+});
 
 function renderBoard() {
   const hint = document.getElementById('taskFormHint');
@@ -594,12 +609,26 @@ function renderBoard() {
   document.querySelector('#taskForm .btn').disabled = !canAssign();
   document.getElementById('tabTeam').classList.toggle('purple', boardTab === 'team');
   document.getElementById('tabAhmed').classList.toggle('purple', boardTab === 'ahmed');
+  document.getElementById('tabDaily').classList.toggle('purple', boardTab === 'daily');
+  document.getElementById('tabDone').classList.toggle('purple', boardTab === 'done');
 
   const sel = document.getElementById('taskMember');
   sel.innerHTML = db.members.map(m => `<option value="${m.id}">${m.name} (${TEAM_NAMES[m.team] || m.team})</option>`).join('');
 
   const board = document.getElementById('board');
-  const pool = db.tasks.filter(t => boardTab === 'ahmed' ? t.mine : !t.mine);
+  if (boardTab === 'done') {
+    const done = db.tasks.filter(t => t.status === 'done').slice().reverse();
+    board.innerHTML = done.length ? done.map(t => `
+      <div class="task">
+        <div class="t-title">✅ ${t.title}</div>
+        <div class="t-meta"><span class="chip ${memberTeam(t.memberId)}">${memberName(t.memberId)}</span>${t.mine ? ' 📌 مهمة أحمد' : ''}</div>
+        <div>${taskButtons(t)}</div>
+      </div>`).join('') : '<div class="hint">لسه مفيش تسليمات</div>';
+    return;
+  }
+  const pool = boardTab === 'daily'
+    ? db.tasks.filter(t => t.status === 'new' || t.status === 'doing')
+    : db.tasks.filter(t => boardTab === 'ahmed' ? t.mine : !t.mine);
   board.innerHTML = STATUS.map(s => {
     const tasks = pool.filter(t => t.status === s.id);
     const cards = tasks.map(t => `
@@ -666,7 +695,7 @@ function fillDeskOptions(sel) {
   sel.innerHTML = '<option value="">من غير مكتب</option>' +
     DESKS.filter(d => d.team !== 'manager').map(d => {
       const taken = db.members.find(m => m.desk === d.id);
-      return `<option value="${d.id}" ${taken ? 'disabled' : ''}>${TEAM_NAMES[d.team]} — ${d.label}${taken ? ' (مأخوذ)' : ''}</option>`;
+      return `<option value="${d.id}">${TEAM_NAMES[d.team]} — ${d.label}${taken ? ' (فيه حد عليه)' : ''}</option>`;
     }).join('');
 }
 

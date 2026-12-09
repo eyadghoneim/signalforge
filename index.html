@@ -88,6 +88,11 @@
   }
   #toast.show { opacity: 1; }
 
+  /* وضع العرض للعميل: قراءة بس */
+  body.client-view form.card, body.client-view #inviteCard,
+  body.client-view .task .btn, body.client-view .lead-row .btn,
+  body.client-view #btnAuth, body.client-view #btnLogout { display: none !important; }
+
   @media (max-width: 600px) {
     #topbar .brand { font-size: 13px; }
     #topbar button, #topbar select { font-size: 12.5px; padding: 6px 9px; }
@@ -104,6 +109,7 @@
   <button id="btnMembers">👥 الأعضاء</button>
   <button id="btnLeads">📇 الليدز</button>
   <button id="btnMeetings">🤝 الاجتماعات</button>
+  <button id="btnClientView" title="وضع العرض للعميل">👔 عرض عميل</button>
   <span id="meChip" style="color:#e2e8f0;font-size:13px">👀 بتتفرج كضيف</span>
   <button id="btnAuth">🔐 دخول</button>
   <button id="btnLogout" style="display:none">خروج</button>
@@ -128,6 +134,8 @@
   <div class="card" style="display:flex;gap:8px;padding:8px">
     <button class="btn small gray" id="tabTeam" type="button">مهام الفرق</button>
     <button class="btn small" id="tabAhmed" type="button">مهام أحمد 📌</button>
+    <button class="btn small gray" id="tabDaily" type="button">النهارده 📅</button>
+    <button class="btn small gray" id="tabDone" type="button">التسليمات ✅</button>
   </div>
   <div id="board"></div>
 </div>
@@ -142,7 +150,7 @@
     <label>الفريق</label>
     <select id="memberTeam">
       <option value="hanafi">فريق حنفي 🎬</option>
-      <option value="muse">فريق ميوز (أمينة) 🤝</option>
+      <option value="muse">فريق زغلول (ميوز) 🤝</option>
     </select>
     <label>الصلاحية</label>
     <select id="memberRole">
@@ -160,7 +168,7 @@
     <label>الفريق</label>
     <select id="inviteTeam">
       <option value="hanafi">فريق حنفي 🎬</option>
-      <option value="muse">فريق ميوز (أمينة) 🤝</option>
+      <option value="muse">فريق زغلول (ميوز) 🤝</option>
     </select>
     <label>الصلاحية</label>
     <select id="inviteRole">
