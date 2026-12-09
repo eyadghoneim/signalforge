@@ -108,11 +108,20 @@ async function fetchAll() {
   myMember = session ? (db.members.find(x => x.userId === session.user.id) || null) : null;
 }
 
+function showLoginWall() {
+  document.getElementById('authLockNote').style.display = '';
+  openSheet('authSheet');
+}
+
 async function refresh() {
   if (remote.ok) {
     try { await fetchAll(); }
-    catch (e) { remote.ok = false; fallbackLoad(); toast('السيرفر مش رادي — شغالين على النسخة المحلية دلوقتي'); }
+    catch (e) {
+      if (!session) { showLoginWall(); return; }
+      remote.ok = false; fallbackLoad(); toast('السيرفر مش رادي — شغالين على النسخة المحلية دلوقتي');
+    }
   }
+  if (remote.ok && !session && db.members.length === 0) { showLoginWall(); return; }
   renderAll();
   syncAvatars();
 }
@@ -176,6 +185,7 @@ async function doSignup() {
 }
 
 async function afterAuth() {
+  document.getElementById('authLockNote').style.display = 'none';
   try { await ensureMembership(); } catch (e) { /* الشبكة */ }
   await refresh();
   updateMeUI();
