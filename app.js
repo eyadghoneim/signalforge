@@ -58,10 +58,10 @@ function seed() {
       { id: 'u9', name: 'مريم',          team: 'muse',    role: 'member',     desk: 'a4' },
     ],
     tasks: [
-      { id: 't1', title: 'مونتاج درس VLOOKUP', memberId: 'u2', status: 'doing' },
-      { id: 't2', title: 'نشر ريلز الدرس ١٢ على انستجرام', memberId: 'u6', status: 'review' },
+      { id: 't1', title: 'مونتاج درس VLOOKUP', memberId: 'u2', status: 'doing', priority: 'عالية', due: '2026-12-11', notes: 'النسخة النهائية للنشر' },
+      { id: 't2', title: 'نشر ريلز الدرس ١٢ على انستجرام', memberId: 'u6', status: 'review', priority: 'متوسطة', due: '', notes: '' },
       { id: 't3', title: 'تجهيز قائمة وظايف الأسبوع', memberId: 'u4', status: 'new' },
-      { id: 't4', title: 'مراجعة نسخة ماكدونالدز ٤ قبل النشر', memberId: 'u1', status: 'doing', mine: true },
+      { id: 't4', title: 'مراجعة نسخة ماكدونالدز ٤ قبل النشر', memberId: 'u1', status: 'doing', mine: true, priority: 'عالية', due: '2026-12-10', notes: '' },
     ],
     meetings: [
       { id: 'g1', title: 'اجتماع افتتاح المكتب', date: '2026-12-09', notes: 'اتفقنا: فريق حنفي (فيديوهات، نشر، وظايف، صحة) وفريق زغلول، ولوحة مهام مشتركة بينهم.' },
@@ -85,7 +85,7 @@ function uid(p) { return p + Math.random().toString(36).slice(2, 9); }
 
 const fromRow = {
   member: r => ({ id: r.id, name: r.name, team: r.team, role: r.role, desk: r.desk, userId: r.user_id }),
-  task:   r => ({ id: r.id, title: r.title, memberId: r.member_id, status: r.status, mine: !!r.mine }),
+  task:   r => ({ id: r.id, title: r.title, memberId: r.member_id, status: r.status, mine: !!r.mine, priority: r.priority || 'متوسطة', due: r.due_date || '', notes: r.notes || '' }),
   lead:   r => ({ id: r.id, name: r.name, source: r.channel || '', stage: r.stage, notes: r.note || '' }),
   meet:   r => ({ id: r.id, title: r.title, date: r.when_text || '', notes: r.notes || '' }),
 };
@@ -367,7 +367,7 @@ function buildAvatar(member, xoff = 0) {
   const lbl = makeLabel(member.name + ' — ' + ROLE_NAMES[member.role], { bg: 'rgba(15,23,42,0.9)', scale: 2.0, fs: 46 });
   lbl.position.set(0, 2.5 + Math.abs(xoff) * 0.35, 0); g.add(lbl);
 
-  g.traverse(o => { o.userData.deskId = member.desk; });
+  g.traverse(o => { o.userData.deskId = member.desk; o.userData.memberId = member.id; });
   clickable.push(g);
   scene.add(g);
   avatarGroups[member.id] = g;
@@ -549,15 +549,16 @@ function handleTap(x, y) {
   const hits = ray.intersectObjects(clickable, true);
   if (hits.length) {
     let o = hits[0].object;
-    while (o && !o.userData.deskId && !o.userData.meetRoom) o = o.parent;
-    if (o && o.userData.deskId) openDeskPanel(o.userData.deskId);
+    while (o && !o.userData.memberId && !o.userData.deskId && !o.userData.meetRoom) o = o.parent;
+    if (o && o.userData.memberId) openPersonCard(o.userData.memberId);
+    else if (o && o.userData.deskId) openDeskPanel(o.userData.deskId);
     else if (o && o.userData.meetRoom) openSheet('meetingsSheet');
   }
 }
 
 
 /* ---------------- واجهة اللوحات ---------------- */
-const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet'];
+const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet', 'personSheet'];
 function openSheet(id) {
   sheets.forEach(s => document.getElementById(s).classList.toggle('open', s === id));
   if (id === 'boardSheet') renderBoard();
@@ -579,6 +580,72 @@ document.getElementById('authForm').addEventListener('submit', e => e.preventDef
 function memberName(id) { const m = db.members.find(x => x.id === id); return m ? m.name : 'مش معين'; }
 function memberTeam(id) { const m = db.members.find(x => x.id === id); return m ? m.team : 'manager'; }
 
+/* ---------- كارت العضو ---------- */
+const STATUS_BADGE = { new: 'جديدة', doing: 'قيد التنفيذ', review: 'بانتظار المراجعة', done: 'مكتملة' };
+
+function personTaskDetail(t) {
+  return `
+    <button class="btn small gray" data-pback="1" type="button">➡ رجوع للكارت</button>
+    <div class="card" style="margin-top:10px">
+      <div class="t-title" style="font-size:17px">${t.title}</div>
+      <div class="pc-line">👤 المسؤول: <b>${memberName(t.memberId)}</b></div>
+      <div class="pc-line">الحالة: <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span></div>
+      <div class="pc-line">📅 التسليم: <b>${t.due || 'مفيش تاريخ محدد'}</b></div>
+      ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
+      <div>${taskButtons(t)}</div>
+    </div>`;
+}
+
+function openPersonCard(memberId) {
+  const m = db.members.find(x => x.id === memberId);
+  if (!m) return;
+  const d = DESKS.find(x => x.id === m.desk);
+  const color = '#' + (TEAM_COLORS[m.team] || 0x334155).toString(16).padStart(6, '0');
+  const initial = (m.name || '؟').trim().charAt(0);
+  const current = db.tasks.filter(t => t.memberId === m.id && t.status !== 'done');
+  const body = document.getElementById('personBody');
+  body.innerHTML = `
+    <div class="pc-head">
+      <div class="pc-avatar" style="background:${color}">${initial}</div>
+      <div class="pc-name">${m.name}</div>
+      <div class="pc-sub">${ROLE_NAMES[m.role] || m.role}</div>
+      <div class="pc-sub">${TEAM_NAMES[m.team] || m.team}</div>
+      <div class="pc-row">
+        <span>🪑 ${d ? d.label : 'من غير مكتب'}</span>
+        <span>🛡 ${ROLE_NAMES[m.role] || m.role}</span>
+      </div>
+    </div>
+    <h3 class="pc-tasks-title">المهام الحالية (${current.length})</h3>
+    ${current.length ? current.map(t => `
+      <div class="pc-task" data-ptask="${t.id}">
+        <span class="pc-task-title">${t.title}</span>
+        <span class="status-badge sb-${t.status}">${STATUS_BADGE[t.status]}</span>
+      </div>`).join('') : '<div class="hint">مفيش مهام حالية 🎉</div>'}
+  `;
+  body.onclick = async e => {
+    const back = e.target.closest('[data-pback]');
+    if (back) { openPersonCard(memberId); return; }
+    const row = e.target.closest('[data-ptask]');
+    if (row) {
+      const t = db.tasks.find(x => x.id === row.dataset.ptask);
+      if (t) { body.innerHTML = personTaskDetail(t); }
+      return;
+    }
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const t = db.tasks.find(x => x.id === b.dataset.id);
+    if (!t) return;
+    const act = b.dataset.act;
+    if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
+    const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
+    const ok = await setTaskStatus(t.id, map[act]);
+    if (!ok) return;
+    openPersonCard(memberId);
+    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
+  };
+  openSheet('personSheet');
+}
+
 /* ---------- لوحة المهام ---------- */
 function taskButtons(t) {
   const out = [];
@@ -592,11 +659,25 @@ function taskButtons(t) {
   return out.join('');
 }
 
-let boardTab = 'team'; // team | ahmed
+const PRIORITY_STYLE = { 'عالية': '#dc2626', 'متوسطة': '#b45309', 'منخفضة': '#64748b' };
+function taskMeta(t) {
+  const bits = [`<span class="chip ${memberTeam(t.memberId)}">${memberName(t.memberId)}</span>`];
+  if (t.priority) bits.push(`<span class="prio" style="background:${PRIORITY_STYLE[t.priority] || '#64748b'}">${t.priority}</span>`);
+  if (t.due) {
+    const late = t.status !== 'done' && t.due < new Date().toISOString().slice(0, 10);
+    bits.push(`<span class="due${late ? ' late' : ''}">📅 ${t.due}${late ? ' (متأخرة)' : ''}</span>`);
+  }
+  return bits.join(' ');
+}
+
+let boardTab = 'team'; // team | ahmed | daily | done
+let boardView = 'cols'; // cols | cards
 document.getElementById('tabTeam').addEventListener('click', () => { boardTab = 'team'; renderBoard(); });
 document.getElementById('tabAhmed').addEventListener('click', () => { boardTab = 'ahmed'; renderBoard(); });
 document.getElementById('tabDaily').addEventListener('click', () => { boardTab = 'daily'; renderBoard(); });
 document.getElementById('tabDone').addEventListener('click', () => { boardTab = 'done'; renderBoard(); });
+document.getElementById('btnViewCols').addEventListener('click', () => { boardView = 'cols'; renderBoard(); });
+document.getElementById('btnViewCards').addEventListener('click', () => { boardView = 'cards'; renderBoard(); });
 document.getElementById('btnClientView').addEventListener('click', () => {
   const on = document.body.classList.toggle('client-view');
   document.getElementById('btnClientView').classList.toggle('active', on);
@@ -621,7 +702,8 @@ function renderBoard() {
     board.innerHTML = done.length ? done.map(t => `
       <div class="task">
         <div class="t-title">✅ ${t.title}</div>
-        <div class="t-meta"><span class="chip ${memberTeam(t.memberId)}">${memberName(t.memberId)}</span>${t.mine ? ' 📌 مهمة أحمد' : ''}</div>
+        <div class="t-meta">${taskMeta(t)}${t.mine ? ' 📌 مهمة أحمد' : ''}</div>
+        ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
         <div>${taskButtons(t)}</div>
       </div>`).join('') : '<div class="hint">لسه مفيش تسليمات</div>';
     return;
@@ -629,25 +711,42 @@ function renderBoard() {
   const pool = boardTab === 'daily'
     ? db.tasks.filter(t => t.status === 'new' || t.status === 'doing')
     : db.tasks.filter(t => boardTab === 'ahmed' ? t.mine : !t.mine);
+  document.getElementById('btnViewCols').classList.toggle('purple', boardView === 'cols');
+  document.getElementById('btnViewCards').classList.toggle('purple', boardView === 'cards');
+  if (boardView === 'cards') {
+    const order = { new: 0, doing: 1, review: 2, done: 3 };
+    const pr = { 'عالية': 0, 'متوسطة': 1, 'منخفضة': 2 };
+    const sorted = pool.slice().sort((a, b) => (order[a.status] - order[b.status]) || ((pr[a.priority] ?? 1) - (pr[b.priority] ?? 1)));
+    board.innerHTML = '<div class="cards-grid">' + (sorted.map(t => `
+      <div class="task big-card">
+        <div class="t-title">${t.title}</div>
+        <div class="t-meta">${taskMeta(t)}</div>
+        <div class="t-status-line">${STATUS_LABEL[t.status]}${t.mine ? ' 📌' : ''}</div>
+        ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
+        <div>${taskButtons(t)}</div>
+      </div>`).join('') || '<div class="hint">مفيش مهام هنا</div>') + '</div>';
+    return;
+  }
   board.innerHTML = STATUS.map(s => {
     const tasks = pool.filter(t => t.status === s.id);
     const cards = tasks.map(t => `
       <div class="task">
         <div class="t-title">${t.title}</div>
-        <div class="t-meta"><span class="chip ${memberTeam(t.memberId)}">${memberName(t.memberId)}</span></div>
+        <div class="t-meta">${taskMeta(t)}</div>
+        ${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}
         <div>${taskButtons(t)}</div>
       </div>`).join('') || '<div class="hint">مفيش مهام هنا</div>';
     return `<div class="col c-${s.id}"><h3>${s.label} (${tasks.length})</h3>${cards}</div>`;
   }).join('');
 }
 
-async function addTask(title, memberId, mine) {
+async function addTask(title, memberId, mine, priority, due, notes) {
   if (remote.ok) {
-    const { error } = await sb.from('office_tasks').insert({ title, member_id: memberId || null, mine: !!mine });
+    const { error } = await sb.from('office_tasks').insert({ title, member_id: memberId || null, mine: !!mine, priority: priority || 'متوسطة', due_date: due || null, notes: notes || '' });
     if (error) { toast('المهمة متسجلتش على السيرفر ❌'); return false; }
     await refresh(); return true;
   }
-  db.tasks.push({ id: uid('t'), title, memberId, status: 'new', mine }); save(); return true;
+  db.tasks.push({ id: uid('t'), title, memberId, status: 'new', mine, priority: priority || 'متوسطة', due: due || '', notes: notes || '' }); save(); return true;
 }
 
 async function setTaskStatus(id, status) {
@@ -666,11 +765,16 @@ document.getElementById('taskForm').addEventListener('submit', async e => {
   const title = document.getElementById('taskTitle').value.trim();
   const memberId = document.getElementById('taskMember').value;
   const mine = document.getElementById('taskMine').checked;
+  const priority = document.getElementById('taskPriority').value;
+  const due = document.getElementById('taskDue').value;
+  const notes = document.getElementById('taskNotes').value.trim();
   if (!title) return;
-  const ok = await addTask(title, memberId, mine);
+  const ok = await addTask(title, memberId, mine, priority, due, notes);
   if (!ok) return;
   document.getElementById('taskTitle').value = '';
   document.getElementById('taskMine').checked = false;
+  document.getElementById('taskDue').value = '';
+  document.getElementById('taskNotes').value = '';
   renderBoard();
   toast(`اتكلفت المهمة لـ ${memberName(memberId)} ✅`);
 });
@@ -705,6 +809,10 @@ function renderMembers() {
   document.querySelector('#memberForm .btn').disabled = !canAddMember();
 
   document.getElementById('inviteCard').style.display = canAssign() ? '' : 'none';
+  document.getElementById('membersList').onclick = e => {
+    const row = e.target.closest('[data-person]');
+    if (row) openPersonCard(row.dataset.person);
+  };
   fillDeskOptions(document.getElementById('memberDesk'));
   fillDeskOptions(document.getElementById('inviteDesk'));
 
@@ -712,7 +820,7 @@ function renderMembers() {
   list.innerHTML = ['hanafi', 'muse', 'manager'].map(team => {
     const rows = db.members.filter(m => m.team === team).map(m => {
       const d = DESKS.find(x => x.id === m.desk);
-      return `<div class="member-row">
+      return `<div class="member-row clickable" data-person="${m.id}" title="اضغط عشان تفتح كارت العضو">
         <div class="info"><span class="chip ${m.team}">${m.name}</span> <span class="role-badge">${ROLE_NAMES[m.role] || m.role}</span>
         <div class="sub">${d ? 'مكتب: ' + d.label : 'من غير مكتب'}${m.userId ? ' — معاه حساب دخول ✅' : ''}</div></div>
       </div>`;
@@ -864,7 +972,7 @@ function openDeskPanel(deskId) {
     html += `<div class="card"><b>${member.name}</b> <span class="role-badge">${ROLE_NAMES[member.role]}</span></div>`;
     const tasks = db.tasks.filter(t => t.memberId === member.id && t.status !== 'done');
     html += tasks.length
-      ? tasks.map(t => `<div class="task"><div class="t-title">${t.title}</div><div class="t-meta">${STATUS_LABEL[t.status]}</div><div>${taskButtons(t)}</div></div>`).join('')
+      ? tasks.map(t => `<div class="task"><div class="t-title">${t.title}</div><div class="t-meta">${STATUS_LABEL[t.status]} — ${taskMeta(t)}</div>${t.notes ? `<div class="t-notes">${t.notes}</div>` : ''}<div>${taskButtons(t)}</div></div>`).join('')
       : '<div class="hint">مفيش مهام مفتوحة</div>';
   } else {
     html += '<div class="hint">المكتب ده فاضي — ضيف عضو من لوحة الأعضاء واختارله المكتب ده.</div>';

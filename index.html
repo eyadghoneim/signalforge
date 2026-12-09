@@ -37,7 +37,7 @@
 
   form.card, .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   label { display: block; font-size: 13px; color: #475569; margin: 8px 0 3px; }
-  input[type=text], input[type=email], input[type=password], select, textarea {
+  input[type=text], input[type=email], input[type=password], input[type=date], select, textarea {
     width: 100%; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; font-family: inherit; background: #fff; color: #0f172a;
   }
   .btn { display: inline-block; border: none; border-radius: 10px; padding: 9px 14px; font-size: 14px; font-family: inherit; cursor: pointer; background: #0e8a6d; color: #fff; margin-top: 10px; }
@@ -63,6 +63,33 @@
   .member-row, .lead-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; }
   .member-row .info, .lead-row .info { font-size: 14px; }
   .member-row .sub, .lead-row .sub { font-size: 12px; color: #64748b; }
+
+  /* كروت المهام الغنية */
+  .prio { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px; color: #fff; }
+  .due { font-size: 11.5px; color: #475569; }
+  .due.late { color: #dc2626; font-weight: 700; }
+  .t-notes { font-size: 12.5px; color: #475569; margin-top: 4px; border-top: 1px dashed #e2e8f0; padding-top: 4px; }
+  .cards-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .big-card { margin-bottom: 0; }
+  .t-status-line { font-size: 11.5px; color: #64748b; margin-top: 3px; }
+  @media (max-width: 600px) { .cards-grid { grid-template-columns: 1fr; } }
+
+  /* كارت العضو */
+  .member-row.clickable { cursor: pointer; }
+  .member-row.clickable:hover { background: #f1f5f9; border-radius: 8px; }
+  .pc-head { text-align: center; padding: 10px 0 14px; }
+  .pc-avatar { width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 10px; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 36px; font-weight: 800; }
+  .pc-name { font-size: 22px; font-weight: 800; }
+  .pc-sub { font-size: 13.5px; color: #64748b; margin-top: 2px; }
+  .pc-row { display: flex; justify-content: center; gap: 14px; margin-top: 10px; font-size: 12.5px; color: #334155; background: #f1f5f9; border-radius: 10px; padding: 8px; }
+  .pc-tasks-title { font-size: 15px; margin: 12px 0 8px; }
+  .pc-task { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 9px 10px; margin-bottom: 7px; cursor: pointer; }
+  .pc-task:hover { background: #f8fafc; }
+  .pc-task-title { font-size: 13.5px; font-weight: 600; }
+  .status-badge { border-radius: 999px; padding: 2px 9px; font-size: 11px; color: #fff; white-space: nowrap; }
+  .sb-new { background: #2563eb; } .sb-doing { background: #b45309; }
+  .sb-review { background: #6d28d9; } .sb-done { background: #16a34a; }
+  .pc-line { font-size: 13.5px; color: #334155; margin-top: 8px; }
   .role-badge { font-size: 11.5px; border-radius: 999px; padding: 2px 8px; background: #e2e8f0; color: #334155; }
 
   /* لوحة العضو من المشهد */
@@ -127,6 +154,16 @@
     <input type="text" id="taskTitle" placeholder="مثال: مونتاج درس النهارده" required>
     <label>لمن؟</label>
     <select id="taskMember"></select>
+    <label>الأولوية</label>
+    <select id="taskPriority">
+      <option>متوسطة</option>
+      <option>عالية</option>
+      <option>منخفضة</option>
+    </select>
+    <label>تاريخ التسليم (اختياري)</label>
+    <input type="date" id="taskDue" dir="ltr">
+    <label>ملاحظات (اختياري)</label>
+    <input type="text" id="taskNotes" placeholder="تفاصيل إضافية عن المهمة">
     <label style="margin-top:8px"><input type="checkbox" id="taskMine"> 📌 دي من مهام أحمد نفسه</label>
     <button class="btn" type="submit">كلف المهمة</button>
     <div class="hint" id="taskFormHint"></div>
@@ -136,6 +173,9 @@
     <button class="btn small" id="tabAhmed" type="button">مهام أحمد 📌</button>
     <button class="btn small gray" id="tabDaily" type="button">النهارده 📅</button>
     <button class="btn small gray" id="tabDone" type="button">التسليمات ✅</button>
+    <span style="flex:1"></span>
+    <button class="btn small gray" id="btnViewCols" type="button">أعمدة</button>
+    <button class="btn small gray" id="btnViewCards" type="button">كروت 🗂</button>
   </div>
   <div id="board"></div>
 </div>
@@ -234,6 +274,11 @@
     <button class="btn purple" id="btnSignup" type="button" style="margin-right:6px">تسجيل جديد</button>
     <div class="hint" id="authHint"></div>
   </form>
+</div>
+
+<div class="sheet" id="personSheet">
+  <button class="close">✕</button>
+  <div id="personBody"></div>
 </div>
 
 <div class="sheet" id="deskPanel">
