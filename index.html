@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>المكتب الافتراضي — فريق حنفي وميوز</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; font-family: system-ui, 'Segoe UI', Tahoma, sans-serif; background: #0f172a; touch-action: none; }
+  #scene { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  /* الشريط العلوي */
+  #topbar {
+    position: fixed; top: 0; right: 0; left: 0; z-index: 20;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; background: rgba(15,23,42,.82); backdrop-filter: blur(8px);
+    border-bottom: 1px solid rgba(255,255,255,.08);
+  }
+  #topbar .brand { font-weight: 800; color: #fff; font-size: 15px; margin-left: 6px; }
+  #topbar button, #topbar select {
+    border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.08); color: #fff;
+    border-radius: 10px; padding: 7px 12px; font-size: 14px; font-family: inherit; cursor: pointer;
+  }
+  #topbar button:hover, #topbar button.active { background: rgba(255,255,255,.22); }
+  #topbar select { max-width: 150px; }
+
+  /* اللوحات الجانبية */
+  .sheet {
+    position: fixed; top: 52px; bottom: 0; right: 0; width: min(420px, 96vw); z-index: 30;
+    background: #f8fafc; color: #0f172a; overflow-y: auto; padding: 14px;
+    box-shadow: -4px 0 24px rgba(0,0,0,.35); display: none; border-radius: 12px 0 0 0;
+  }
+  .sheet.open { display: block; }
+  .sheet h2 { font-size: 18px; margin-bottom: 10px; }
+  .sheet .close { position: absolute; top: 10px; left: 10px; border: none; background: #e2e8f0; border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 14px; }
+
+  form.card, .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+  label { display: block; font-size: 13px; color: #475569; margin: 8px 0 3px; }
+  input[type=text], select, textarea {
+    width: 100%; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; font-family: inherit; background: #fff; color: #0f172a;
+  }
+  .btn { display: inline-block; border: none; border-radius: 10px; padding: 9px 14px; font-size: 14px; font-family: inherit; cursor: pointer; background: #0e8a6d; color: #fff; margin-top: 10px; }
+  .btn.gray { background: #475569; }
+  .btn.purple { background: #6d28d9; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn.small { padding: 5px 9px; font-size: 12.5px; margin-top: 6px; margin-left: 4px; }
+  .hint { font-size: 12.5px; color: #64748b; margin-top: 6px; }
+
+  /* لوحة المهام */
+  #board { display: flex; flex-direction: column; gap: 10px; }
+  .col { border-radius: 12px; padding: 8px; }
+  .col h3 { font-size: 14.5px; margin-bottom: 6px; }
+  .col.c-new { background: #eff6ff; } .col.c-doing { background: #fefce8; }
+  .col.c-review { background: #faf5ff; } .col.c-done { background: #f0fdf4; }
+  .task { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
+  .task .t-title { font-size: 14px; font-weight: 600; }
+  .task .t-meta { font-size: 12px; color: #64748b; margin-top: 3px; }
+  .chip { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11.5px; color: #fff; }
+  .chip.hanafi { background: #0e8a6d; } .chip.muse { background: #6d28d9; } .chip.manager { background: #b45309; }
+
+  /* أعضاء وليدز */
+  .member-row, .lead-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e2e8f0; }
+  .member-row .info, .lead-row .info { font-size: 14px; }
+  .member-row .sub, .lead-row .sub { font-size: 12px; color: #64748b; }
+  .role-badge { font-size: 11.5px; border-radius: 999px; padding: 2px 8px; background: #e2e8f0; color: #334155; }
+
+  /* لوحة العضو من المشهد */
+  #deskPanel .task { margin-bottom: 6px; }
+
+  /* عصا التحكم للموبايل */
+  #joystick {
+    position: fixed; bottom: 24px; right: 24px; width: 110px; height: 110px; z-index: 15;
+    border-radius: 50%; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.25); display: none;
+  }
+  #stick { position: absolute; width: 48px; height: 48px; border-radius: 50%; background: rgba(255,255,255,.55); top: 31px; right: 31px; }
+  body.touch #joystick { display: block; }
+  #walkHint {
+    position: fixed; bottom: 12px; left: 12px; z-index: 15; color: rgba(255,255,255,.75); font-size: 12px;
+    background: rgba(15,23,42,.6); padding: 6px 10px; border-radius: 10px; max-width: 60vw;
+  }
+  body.touch #walkHint { bottom: 12px; left: 12px; }
+
+  #toast {
+    position: fixed; bottom: 70px; right: 50%; transform: translateX(50%); z-index: 60;
+    background: #0f172a; color: #fff; border-radius: 12px; padding: 10px 16px; font-size: 14px;
+    opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw; text-align: center;
+  }
+  #toast.show { opacity: 1; }
+
+  @media (max-width: 600px) {
+    #topbar .brand { font-size: 13px; }
+    #topbar button, #topbar select { font-size: 12.5px; padding: 6px 9px; }
+    .sheet { top: 46px; width: 100vw; border-radius: 0; }
+  }
+</style>
+</head>
+<body>
+<div id="scene"></div>
+
+<div id="topbar">
+  <span class="brand">🏢 المكتب الافتراضي</span>
+  <button id="btnBoard">📋 المهام</button>
+  <button id="btnMembers">👥 الأعضاء</button>
+  <button id="btnLeads">📇 الليدز</button>
+  <button id="btnMeetings">🤝 الاجتماعات</button>
+  <select id="roleSelect" title="الصلاحية">
+    <option value="manager">أنا: مدير 👑</option>
+    <option value="supervisor">أنا: مشرف 🛠️</option>
+    <option value="member">أنا: عضو 🙋</option>
+  </select>
+</div>
+
+<div id="walkHint">امشي بالأسهم أو من تحت<br>WASD</div>
+<div id="joystick"><div id="stick"></div></div>
+
+<div class="sheet" id="boardSheet">
+  <button class="close">✕</button>
+  <h2>📋 لوحة المهام المشتركة</h2>
+  <form class="card" id="taskForm">
+    <b>➕ كلف مهمة جديدة</b>
+    <label>عنوان المهمة</label>
+    <input type="text" id="taskTitle" placeholder="مثال: مونتاج درس النهارده" required>
+    <label>لمن؟</label>
+    <select id="taskMember"></select>
+    <label style="margin-top:8px"><input type="checkbox" id="taskMine"> 📌 دي من مهام أحمد نفسه</label>
+    <button class="btn" type="submit">كلف المهمة</button>
+    <div class="hint" id="taskFormHint"></div>
+  </form>
+  <div class="card" style="display:flex;gap:8px;padding:8px">
+    <button class="btn small gray" id="tabTeam" type="button">مهام الفرق</button>
+    <button class="btn small" id="tabAhmed" type="button">مهام أحمد 📌</button>
+  </div>
+  <div id="board"></div>
+</div>
+
+<div class="sheet" id="membersSheet">
+  <button class="close">✕</button>
+  <h2>👥 أعضاء الفريقين</h2>
+  <form class="card" id="memberForm">
+    <b>➕ ضيف عضو جديد</b>
+    <label>الاسم</label>
+    <input type="text" id="memberName" placeholder="اسم العضو" required>
+    <label>الفريق</label>
+    <select id="memberTeam">
+      <option value="hanafi">فريق حنفي 🎬</option>
+      <option value="muse">فريق ميوز (أمينة) 🤝</option>
+    </select>
+    <label>الصلاحية</label>
+    <select id="memberRole">
+      <option value="member">عضو</option>
+      <option value="supervisor">مشرف</option>
+      <option value="manager">مدير</option>
+    </select>
+    <label>المكتب</label>
+    <select id="memberDesk"></select>
+    <button class="btn purple" type="submit">ضيف العضو</button>
+    <div class="hint" id="memberFormHint"></div>
+  </form>
+  <div id="membersList"></div>
+</div>
+
+<div class="sheet" id="leadsSheet">
+  <button class="close">✕</button>
+  <h2>📇 قائمة الليدز</h2>
+  <form class="card" id="leadForm">
+    <b>➕ ضيف ليد جديد</b>
+    <label>الاسم / الجهة</label>
+    <input type="text" id="leadName" placeholder="مثال: شركة رخام الرياض" required>
+    <label>المصدر</label>
+    <select id="leadSource">
+      <option>انستجرام</option><option>واتساب</option><option>سناب شات</option>
+      <option>تيك توك</option><option>موقع توظيف</option><option>تاني</option>
+    </select>
+    <label>ملاحظات</label>
+    <input type="text" id="leadNotes" placeholder="اختياري">
+    <button class="btn" type="submit">ضيف الليد</button>
+    <div class="hint" id="leadFormHint"></div>
+  </form>
+  <div id="leadsList"></div>
+</div>
+
+<div class="sheet" id="meetingsSheet">
+  <button class="close">✕</button>
+  <h2>🤝 أوضة الاجتماعات</h2>
+  <form class="card" id="meetingForm">
+    <b>➕ سجل اجتماع جديد</b>
+    <label>عنوان الاجتماع</label>
+    <input type="text" id="meetingTitle" placeholder="مثال: اجتماع خطة الأسبوع" required>
+    <label>اللي اتفقنا عليه</label>
+    <textarea id="meetingNotes" rows="3" placeholder="ملخص القرارات..."></textarea>
+    <button class="btn" type="submit">سجل الاجتماع</button>
+    <div class="hint" id="meetingFormHint"></div>
+  </form>
+  <div id="meetingsList"></div>
+</div>
+
+<div class="sheet" id="deskPanel">
+  <button class="close">✕</button>
+  <h2 id="deskTitle"></h2>
+  <div id="deskBody"></div>
+</div>
+
+<div id="toast"></div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
