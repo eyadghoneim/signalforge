@@ -98,7 +98,7 @@ scene.fog = new THREE.Fog(0x0f172a, 30, 70);
 
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
 camera.rotation.order = 'YXZ';
-let yaw = Math.PI;   // واقف عند المدخل باصص لقدام
+let yaw = 0;   // واقف عند المدخل باصص لجوه المكتب
 let pitch = -0.05;
 const player = { x: 0, z: 12, speed: 6 };
 
