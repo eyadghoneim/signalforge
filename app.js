@@ -1,9 +1,15 @@
 import * as THREE from './three.module.min.js';
+import { createClient } from './supabase-js.mjs';
 
 /* ============================================================
    المكتب الافتراضي — فريق حنفي وفريق ميوز (أمينة)
-   تخزين محلي في المتصفح، من غير سيرفر ولا اشتراكات
+   نسخة ٢: تخزين مشترك على Supabase + دخول وروابط دعوة
+   لو السيرفر مش متاح بترجع للتخزين المحلي في المتصفح
    ============================================================ */
+
+const SUPABASE_URL = 'https://wgwdjclqlhifoxdbznub.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_UMxXOFSkI6AIrnG1GG_zWQ_jmG2HtOd';
+const SITE_URL = 'https://hanafi-office.onrender.com/';
 
 const TEAM_NAMES = { manager: 'الإدارة', hanafi: 'فريق حنفي', muse: 'فريق زغلول (ميوز)' };
 const TEAM_COLORS = { manager: 0xb45309, hanafi: 0x0e8a6d, muse: 0x6d28d9 };
@@ -29,13 +35,17 @@ const DESKS = [
   { id: 'a4', team: 'muse',    label: 'الدعم',            x: -17, z: 5 },
 ];
 
-/* ---------------- التخزين ---------------- */
+/* ---------------- التخزين: مشترك (Supabase) أو محلي احتياطي ---------------- */
 const KEY = 'hanafi-office-v1';
-let db;
+let db = { members: [], tasks: [], leads: [], meetings: [] };
+let sb = null;
+let session = null;
+let myMember = null;
+const remote = { ok: false };
+const inviteToken = new URLSearchParams(location.search).get('invite');
 
 function seed() {
   return {
-    currentRole: 'manager',
     members: [
       { id: 'u1', name: 'أحمد',          team: 'manager', role: 'manager',    desk: 'm' },
       { id: 'u2', name: 'حنفي',          team: 'hanafi',  role: 'manager',    desk: 'h1' },
@@ -62,7 +72,7 @@ function seed() {
   };
 }
 
-function load() {
+function fallbackLoad() {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) { db = JSON.parse(raw); return; }
@@ -70,17 +80,137 @@ function load() {
   db = seed();
   save();
 }
-function save() { localStorage.setItem(KEY, JSON.stringify(db)); }
+function save() { if (!remote.ok) localStorage.setItem(KEY, JSON.stringify(db)); }
 function uid(p) { return p + Math.random().toString(36).slice(2, 9); }
-load();
+
+const fromRow = {
+  member: r => ({ id: r.id, name: r.name, team: r.team, role: r.role, desk: r.desk, userId: r.user_id }),
+  task:   r => ({ id: r.id, title: r.title, memberId: r.member_id, status: r.status, mine: !!r.mine }),
+  lead:   r => ({ id: r.id, name: r.name, source: r.channel || '', stage: r.stage, notes: r.note || '' }),
+  meet:   r => ({ id: r.id, title: r.title, date: r.when_text || '', notes: r.notes || '' }),
+};
+
+async function fetchAll() {
+  const [m, t, l, g] = await Promise.all([
+    sb.from('office_members').select('*').order('created_at'),
+    sb.from('office_tasks').select('*').order('created_at'),
+    sb.from('office_leads').select('*').order('created_at'),
+    sb.from('office_meetings').select('*').order('created_at'),
+  ]);
+  const err = m.error || t.error || l.error || g.error;
+  if (err) throw err;
+  db = {
+    members: m.data.map(fromRow.member),
+    tasks: t.data.map(fromRow.task),
+    leads: l.data.map(fromRow.lead),
+    meetings: g.data.map(fromRow.meet),
+  };
+  myMember = session ? (db.members.find(x => x.userId === session.user.id) || null) : null;
+}
+
+async function refresh() {
+  if (remote.ok) {
+    try { await fetchAll(); }
+    catch (e) { remote.ok = false; fallbackLoad(); toast('السيرفر مش رادي — شغالين على النسخة المحلية دلوقتي'); }
+  }
+  renderAll();
+  syncAvatars();
+}
+
+/* ---------------- الدخول والعضوية ---------------- */
+function guessName() {
+  const meta = session && session.user && session.user.user_metadata;
+  if (meta && meta.name) return meta.name;
+  if (session && session.user && session.user.email) return session.user.email.split('@')[0];
+  return '';
+}
+
+async function ensureMembership() {
+  if (!session) return;
+  if (inviteToken) {
+    const { data, error } = await sb.rpc('office_redeem_invite', { p_token: inviteToken, p_name: guessName() });
+    if (error || !data || data.ok !== true) {
+      toast('لينك الدعوة مش شغال أو اتستخدم قبل كده — كلم المدير');
+    } else if (!data.already) {
+      toast('أهلًا بيك في المكتب 🎉');
+    }
+  }
+  await fetchAll();
+  if (!myMember) {
+    const { data } = await sb.rpc('office_bootstrap', { p_name: guessName() });
+    if (data && data.ok) {
+      await fetchAll();
+      toast('اتسجلت كمدير للمكتب 👑');
+    } else if (data && data.error === 'needs_invite') {
+      toast('حسابك اتعمل، بس محتاج لينك دعوة من المدير عشان تدخل المكتب');
+      openSheet('authSheet');
+      document.getElementById('authHint').textContent = 'محتاج لينك دعوة من المدير عشان تكمل.';
+    }
+  }
+  if (myMember && myMember.role === 'manager' && !myMember.desk && !db.members.some(m => m.desk === 'm')) {
+    await sb.from('office_members').update({ desk: 'm' }).eq('id', myMember.id);
+    await fetchAll();
+  }
+}
+
+async function doLogin() {
+  const email = document.getElementById('authEmail').value.trim();
+  const password = document.getElementById('authPass').value;
+  if (!email || !password) return;
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) { toast('البيانات مش صح أو الحساب مش موجود ❌'); return; }
+  session = data.session;
+  await afterAuth();
+}
+
+async function doSignup() {
+  const email = document.getElementById('authEmail').value.trim();
+  const password = document.getElementById('authPass').value;
+  const name = document.getElementById('authName').value.trim();
+  if (!email || !password) return;
+  const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name } } });
+  if (error) { toast('التسجيل مكملش: ' + (error.message || '')); return; }
+  if (!data.session) { toast('اتعمل الحساب — جرب تدخل بيه دلوقتي'); return; }
+  session = data.session;
+  await afterAuth();
+}
+
+async function afterAuth() {
+  try { await ensureMembership(); } catch (e) { /* الشبكة */ }
+  await refresh();
+  updateMeUI();
+  if (myMember) openSheet(null);
+}
+
+async function doLogout() {
+  await sb.auth.signOut();
+  session = null;
+  myMember = null;
+  await refresh();
+  updateMeUI();
+  toast('خرجت من الحساب');
+}
+
+function updateMeUI() {
+  const chip = document.getElementById('meChip');
+  if (myMember) chip.textContent = `👤 ${myMember.name} (${ROLE_NAMES[myMember.role]})`;
+  else if (session) chip.textContent = '👤 حساب لسه مستني دعوة';
+  else chip.textContent = '👀 بتتفرج كضيف';
+  document.getElementById('btnAuth').style.display = session ? 'none' : '';
+  document.getElementById('btnLogout').style.display = session ? '' : 'none';
+}
 
 /* ---------------- الصلاحيات ---------------- */
-function myRole() { return db.currentRole || 'manager'; }
+function myRole() { return myMember ? myMember.role : 'anon'; }
 function canAddMember() { return myRole() === 'manager'; }
-function canAssign() { return myRole() !== 'member'; }
-function canApprove() { return myRole() !== 'member'; }
-function canLead() { return myRole() !== 'member'; }
-function denyMsg(need) { return `مش من صلاحياتك تعمل كده — محتاج ${need}. غيّر صلاحيتك من الشريط اللي فوق لو معاك حق.`; }
+function canAssign() { return myRole() === 'manager' || myRole() === 'supervisor'; }
+function canApprove() { return canAssign(); }
+function canLead() { return canAssign(); }
+function denyMsg(need) {
+  let msg = `مش من صلاحياتك تعمل كده — محتاج ${need}.`;
+  if (!session) msg += ' سجل دخول من زرار "دخول" اللي فوق.';
+  return msg;
+}
 
 function toast(msg) {
   const t = document.getElementById('toast');
@@ -417,8 +547,9 @@ function handleTap(x, y) {
   }
 }
 
+
 /* ---------------- واجهة اللوحات ---------------- */
-const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel'];
+const sheets = ['boardSheet', 'membersSheet', 'leadsSheet', 'meetingsSheet', 'deskPanel', 'authSheet'];
 function openSheet(id) {
   sheets.forEach(s => document.getElementById(s).classList.toggle('open', s === id));
   if (id === 'boardSheet') renderBoard();
@@ -431,14 +562,11 @@ document.getElementById('btnBoard').addEventListener('click', () => openSheet('b
 document.getElementById('btnMembers').addEventListener('click', () => openSheet('membersSheet'));
 document.getElementById('btnLeads').addEventListener('click', () => openSheet('leadsSheet'));
 document.getElementById('btnMeetings').addEventListener('click', () => openSheet('meetingsSheet'));
-
-const roleSelect = document.getElementById('roleSelect');
-roleSelect.value = myRole();
-roleSelect.addEventListener('change', () => {
-  db.currentRole = roleSelect.value; save();
-  toast(`داخل دلوقتي بصلاحية: ${ROLE_NAMES[myRole()]}`);
-  renderBoard(); renderMembers(); renderLeads();
-});
+document.getElementById('btnAuth').addEventListener('click', () => openSheet('authSheet'));
+document.getElementById('btnLogout').addEventListener('click', doLogout);
+document.getElementById('btnLogin').addEventListener('click', doLogin);
+document.getElementById('btnSignup').addEventListener('click', doSignup);
+document.getElementById('authForm').addEventListener('submit', e => e.preventDefault());
 
 function memberName(id) { const m = db.members.find(x => x.id === id); return m ? m.name : 'مش معين'; }
 function memberTeam(id) { const m = db.members.find(x => x.id === id); return m ? m.team : 'manager'; }
@@ -468,7 +596,7 @@ function renderBoard() {
   document.getElementById('tabAhmed').classList.toggle('purple', boardTab === 'ahmed');
 
   const sel = document.getElementById('taskMember');
-  sel.innerHTML = db.members.map(m => `<option value="${m.id}">${m.name} (${TEAM_NAMES[m.team]})</option>`).join('');
+  sel.innerHTML = db.members.map(m => `<option value="${m.id}">${m.name} (${TEAM_NAMES[m.team] || m.team})</option>`).join('');
 
   const board = document.getElementById('board');
   const pool = db.tasks.filter(t => boardTab === 'ahmed' ? t.mine : !t.mine);
@@ -484,22 +612,41 @@ function renderBoard() {
   }).join('');
 }
 
-document.getElementById('taskForm').addEventListener('submit', e => {
+async function addTask(title, memberId, mine) {
+  if (remote.ok) {
+    const { error } = await sb.from('office_tasks').insert({ title, member_id: memberId || null, mine: !!mine });
+    if (error) { toast('المهمة متسجلتش على السيرفر ❌'); return false; }
+    await refresh(); return true;
+  }
+  db.tasks.push({ id: uid('t'), title, memberId, status: 'new', mine }); save(); return true;
+}
+
+async function setTaskStatus(id, status) {
+  if (remote.ok) {
+    const { error } = await sb.from('office_tasks').update({ status }).eq('id', id);
+    if (error) { toast('التعديل متمش — السيرفر رفضه ❌'); return false; }
+    await refresh(); return true;
+  }
+  const t = db.tasks.find(x => x.id === id); if (t) { t.status = status; save(); }
+  return true;
+}
+
+document.getElementById('taskForm').addEventListener('submit', async e => {
   e.preventDefault();
   if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
   const title = document.getElementById('taskTitle').value.trim();
   const memberId = document.getElementById('taskMember').value;
   const mine = document.getElementById('taskMine').checked;
   if (!title) return;
-  db.tasks.push({ id: uid('t'), title, memberId, status: 'new', mine });
-  save();
+  const ok = await addTask(title, memberId, mine);
+  if (!ok) return;
   document.getElementById('taskTitle').value = '';
   document.getElementById('taskMine').checked = false;
   renderBoard();
   toast(`اتكلفت المهمة لـ ${memberName(memberId)} ✅`);
 });
 
-document.getElementById('board').addEventListener('click', e => {
+document.getElementById('board').addEventListener('click', async e => {
   const b = e.target.closest('button[data-act]');
   if (!b) return;
   const t = db.tasks.find(x => x.id === b.dataset.id);
@@ -507,56 +654,83 @@ document.getElementById('board').addEventListener('click', e => {
   const act = b.dataset.act;
   if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
   const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-  t.status = map[act];
-  save();
+  const ok = await setTaskStatus(t.id, map[act]);
+  if (!ok) return;
   renderBoard();
   if (act === 'approve') toast('اتعملت مراجعة واتعتمدت ✅');
-  else toast(`المهمة بقت: ${STATUS_LABEL[t.status]}`);
+  else toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
 });
 
-/* ---------- الأعضاء ---------- */
-function renderMembers() {
-  const hint = document.getElementById('memberFormHint');
-  hint.textContent = canAddMember() ? '' : denyMsg('مدير عشان تضيف عضو');
-  document.querySelector('#memberForm .btn').disabled = !canAddMember();
-
-  const deskSel = document.getElementById('memberDesk');
-  deskSel.innerHTML = '<option value="">من غير مكتب</option>' +
+/* ---------- الأعضاء وروابط الدعوة ---------- */
+function fillDeskOptions(sel) {
+  sel.innerHTML = '<option value="">من غير مكتب</option>' +
     DESKS.filter(d => d.team !== 'manager').map(d => {
       const taken = db.members.find(m => m.desk === d.id);
       return `<option value="${d.id}" ${taken ? 'disabled' : ''}>${TEAM_NAMES[d.team]} — ${d.label}${taken ? ' (مأخوذ)' : ''}</option>`;
     }).join('');
+}
+
+function renderMembers() {
+  const hint = document.getElementById('memberFormHint');
+  hint.textContent = canAddMember() ? '' : denyMsg('مدير عشان تضيف عضو يدوي');
+  document.querySelector('#memberForm .btn').disabled = !canAddMember();
+
+  document.getElementById('inviteCard').style.display = canAssign() ? '' : 'none';
+  fillDeskOptions(document.getElementById('memberDesk'));
+  fillDeskOptions(document.getElementById('inviteDesk'));
 
   const list = document.getElementById('membersList');
   list.innerHTML = ['hanafi', 'muse', 'manager'].map(team => {
     const rows = db.members.filter(m => m.team === team).map(m => {
       const d = DESKS.find(x => x.id === m.desk);
       return `<div class="member-row">
-        <div class="info"><span class="chip ${m.team}">${m.name}</span> <span class="role-badge">${ROLE_NAMES[m.role]}</span>
-        <div class="sub">${d ? 'مكتب: ' + d.label : 'من غير مكتب'}</div></div>
+        <div class="info"><span class="chip ${m.team}">${m.name}</span> <span class="role-badge">${ROLE_NAMES[m.role] || m.role}</span>
+        <div class="sub">${d ? 'مكتب: ' + d.label : 'من غير مكتب'}${m.userId ? ' — معاه حساب دخول ✅' : ''}</div></div>
       </div>`;
     }).join('');
     return `<div class="card"><b>${TEAM_NAMES[team]}</b>${rows || '<div class="hint">مفيش أعضاء</div>'}</div>`;
   }).join('');
 }
 
-document.getElementById('memberForm').addEventListener('submit', e => {
+document.getElementById('memberForm').addEventListener('submit', async e => {
   e.preventDefault();
   if (!canAddMember()) { toast(denyMsg('مدير')); return; }
   const name = document.getElementById('memberName').value.trim();
   if (!name) return;
   const member = {
-    id: uid('u'), name,
+    name,
     team: document.getElementById('memberTeam').value,
     role: document.getElementById('memberRole').value,
     desk: document.getElementById('memberDesk').value || null,
   };
-  db.members.push(member);
-  save();
-  syncAvatars();
+  if (remote.ok) {
+    const { error } = await sb.from('office_members').insert(member);
+    if (error) { toast('العضو متسجلش على السيرفر ❌'); return; }
+    await refresh();
+  } else {
+    db.members.push({ id: uid('u'), ...member }); save();
+    syncAvatars();
+  }
   document.getElementById('memberName').value = '';
   renderMembers();
   toast(`اتضاف ${name} لـ ${TEAM_NAMES[member.team]} ✅`);
+});
+
+document.getElementById('btnInvite').addEventListener('click', async () => {
+  if (!canAssign()) { toast(denyMsg('مشرف أو مدير')); return; }
+  if (!remote.ok || !session) { toast('لينكات الدعوة شغالة بس والسيرفر متاح وإنت داخل بحسابك'); return; }
+  const team = document.getElementById('inviteTeam').value;
+  const role = document.getElementById('inviteRole').value;
+  const desk = document.getElementById('inviteDesk').value || null;
+  const { data, error } = await sb.from('office_invites')
+    .insert({ team, role, desk, created_by: session.user.id })
+    .select('token').single();
+  if (error) { toast('اللينك معملتش ❌'); return; }
+  const link = SITE_URL + '?invite=' + data.token;
+  const out = document.getElementById('inviteOut');
+  out.innerHTML = `ابعت اللينك ده للعضو الجديد (يستخدم مرة واحدة):<br><b dir="ltr" style="font-size:12px;word-break:break-all">${link}</b>`;
+  try { await navigator.clipboard.writeText(link); toast('اللينك اتنسخ 📋'); }
+  catch (e) { toast('اللينك جاهز تحت — انسخه وابعته'); }
 });
 
 /* ---------- الليدز ---------- */
@@ -575,33 +749,44 @@ function renderLeads() {
     </div>`).join('') || '<div class="hint">مفيش ليدز لسه</div>';
 }
 
-document.getElementById('leadForm').addEventListener('submit', e => {
+document.getElementById('leadForm').addEventListener('submit', async e => {
   e.preventDefault();
   if (!canLead()) { toast(denyMsg('مشرف أو مدير')); return; }
   const name = document.getElementById('leadName').value.trim();
   if (!name) return;
-  db.leads.push({
-    id: uid('l'), name,
-    source: document.getElementById('leadSource').value,
-    notes: document.getElementById('leadNotes').value.trim(),
+  const lead = {
+    name,
+    channel: document.getElementById('leadSource').value,
+    note: document.getElementById('leadNotes').value.trim(),
     stage: 'جديد',
-  });
-  save();
+  };
+  if (remote.ok) {
+    const { error } = await sb.from('office_leads').insert(lead);
+    if (error) { toast('الليد متسجلش على السيرفر ❌'); return; }
+    await refresh();
+  } else {
+    db.leads.push({ id: uid('l'), name: lead.name, source: lead.channel, notes: lead.note, stage: lead.stage }); save();
+  }
   document.getElementById('leadName').value = '';
   document.getElementById('leadNotes').value = '';
   renderLeads();
   toast('اتضاف الليد ✅');
 });
 
-document.getElementById('leadsList').addEventListener('click', e => {
+document.getElementById('leadsList').addEventListener('click', async e => {
   const b = e.target.closest('button[data-lead]');
   if (!b) return;
   if (!canLead()) { toast(denyMsg('مشرف أو مدير')); return; }
   const l = db.leads.find(x => x.id === b.dataset.lead);
   if (!l) return;
-  const i = LEAD_STAGES.indexOf(l.stage);
-  l.stage = LEAD_STAGES[(i + 1) % LEAD_STAGES.length];
-  save();
+  const next = LEAD_STAGES[(LEAD_STAGES.indexOf(l.stage) + 1) % LEAD_STAGES.length];
+  if (remote.ok) {
+    const { error } = await sb.from('office_leads').update({ stage: next }).eq('id', l.id);
+    if (error) { toast('التعديل متمش ❌'); return; }
+    await refresh();
+  } else {
+    l.stage = next; save();
+  }
   renderLeads();
 });
 
@@ -619,17 +804,19 @@ function renderMeetings() {
     </div>`).join('') || '<div class="hint">مفيش اجتماعات متسجلة</div>';
 }
 
-document.getElementById('meetingForm').addEventListener('submit', e => {
+document.getElementById('meetingForm').addEventListener('submit', async e => {
   e.preventDefault();
   if (!canLead()) { toast(denyMsg('مشرف أو مدير')); return; }
   const title = document.getElementById('meetingTitle').value.trim();
   if (!title) return;
-  db.meetings.push({
-    id: uid('g'), title,
-    date: new Date().toISOString().slice(0, 10),
-    notes: document.getElementById('meetingNotes').value.trim(),
-  });
-  save();
+  const notes = document.getElementById('meetingNotes').value.trim();
+  if (remote.ok) {
+    const { error } = await sb.from('office_meetings').insert({ title, notes, when_text: new Date().toISOString().slice(0, 10) });
+    if (error) { toast('الاجتماع متسجلش على السيرفر ❌'); return; }
+    await refresh();
+  } else {
+    db.meetings.push({ id: uid('g'), title, date: new Date().toISOString().slice(0, 10), notes }); save();
+  }
   document.getElementById('meetingTitle').value = '';
   document.getElementById('meetingNotes').value = '';
   renderMeetings();
@@ -654,7 +841,7 @@ function openDeskPanel(deskId) {
     html += '<div class="hint">المكتب ده فاضي — ضيف عضو من لوحة الأعضاء واختارله المكتب ده.</div>';
   }
   body.innerHTML = html;
-  body.onclick = e => {
+  body.onclick = async e => {
     const b = e.target.closest('button[data-act]');
     if (!b) return;
     const t = db.tasks.find(x => x.id === b.dataset.id);
@@ -662,16 +849,18 @@ function openDeskPanel(deskId) {
     const act = b.dataset.act;
     if (act === 'approve' && !canApprove()) { toast(denyMsg('مشرف أو مدير')); return; }
     const map = { start: 'doing', toReview: 'review', approve: 'done', backToDoing: 'doing', reopen: 'new' };
-    t.status = map[act];
-    save();
+    const ok = await setTaskStatus(t.id, map[act]);
+    if (!ok) return;
     openDeskPanel(deskId);
-    toast(`المهمة بقت: ${STATUS_LABEL[t.status]}`);
+    toast(`المهمة بقت: ${STATUS_LABEL[map[act]]}`);
   };
   openSheet('deskPanel');
 }
 
 /* ---------------- التشغيل ---------------- */
-syncAvatars();
+function renderAll() {
+  renderBoard(); renderMembers(); renderLeads(); renderMeetings();
+}
 
 let last = performance.now();
 function loop(now) {
@@ -689,3 +878,31 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && remote.ok) refresh();
+});
+
+(async function boot() {
+  if (inviteToken) document.getElementById('inviteNote').style.display = '';
+  try {
+    sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+    const { data } = await sb.auth.getSession();
+    session = data.session;
+    remote.ok = true;
+  } catch (e) {
+    remote.ok = false;
+  }
+  if (!remote.ok) {
+    fallbackLoad();
+    renderAll(); syncAvatars(); updateMeUI();
+    return;
+  }
+  if (session) {
+    try { await ensureMembership(); } catch (e) { /* الشبكة */ }
+  } else if (inviteToken) {
+    openSheet('authSheet');
+  }
+  await refresh();
+  updateMeUI();
+})();

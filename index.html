@@ -37,7 +37,7 @@
 
   form.card, .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   label { display: block; font-size: 13px; color: #475569; margin: 8px 0 3px; }
-  input[type=text], select, textarea {
+  input[type=text], input[type=email], input[type=password], select, textarea {
     width: 100%; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 15px; font-family: inherit; background: #fff; color: #0f172a;
   }
   .btn { display: inline-block; border: none; border-radius: 10px; padding: 9px 14px; font-size: 14px; font-family: inherit; cursor: pointer; background: #0e8a6d; color: #fff; margin-top: 10px; }
@@ -104,11 +104,9 @@
   <button id="btnMembers">👥 الأعضاء</button>
   <button id="btnLeads">📇 الليدز</button>
   <button id="btnMeetings">🤝 الاجتماعات</button>
-  <select id="roleSelect" title="الصلاحية">
-    <option value="manager">أنا: مدير 👑</option>
-    <option value="supervisor">أنا: مشرف 🛠️</option>
-    <option value="member">أنا: عضو 🙋</option>
-  </select>
+  <span id="meChip" style="color:#e2e8f0;font-size:13px">👀 بتتفرج كضيف</span>
+  <button id="btnAuth">🔐 دخول</button>
+  <button id="btnLogout" style="display:none">خروج</button>
 </div>
 
 <div id="walkHint">امشي بالأسهم أو<br>WASD</div>
@@ -157,6 +155,24 @@
     <button class="btn purple" type="submit">ضيف العضو</button>
     <div class="hint" id="memberFormHint"></div>
   </form>
+  <div class="card" id="inviteCard">
+    <b>🔗 لينك دعوة لعضو جديد</b>
+    <label>الفريق</label>
+    <select id="inviteTeam">
+      <option value="hanafi">فريق حنفي 🎬</option>
+      <option value="muse">فريق ميوز (أمينة) 🤝</option>
+    </select>
+    <label>الصلاحية</label>
+    <select id="inviteRole">
+      <option value="member">عضو</option>
+      <option value="supervisor">مشرف</option>
+      <option value="manager">مدير</option>
+    </select>
+    <label>المكتب</label>
+    <select id="inviteDesk"></select>
+    <button class="btn" id="btnInvite" type="button">اعمل اللينك 🔗</button>
+    <div class="hint" id="inviteOut"></div>
+  </div>
   <div id="membersList"></div>
 </div>
 
@@ -193,6 +209,23 @@
     <div class="hint" id="meetingFormHint"></div>
   </form>
   <div id="meetingsList"></div>
+</div>
+
+<div class="sheet" id="authSheet">
+  <button class="close">✕</button>
+  <h2>🔐 دخول الفريق</h2>
+  <div class="card" id="inviteNote" style="display:none;background:#f0fdf4;border-color:#86efac">🎉 معاك لينك دعوة — سجل دخولك أو اعمل حساب جديد وهتنضم للمكتب على طول.</div>
+  <form class="card" id="authForm">
+    <label>البريد الإلكتروني</label>
+    <input type="email" id="authEmail" placeholder="name@example.com" required dir="ltr" style="text-align:left">
+    <label>الباسورد</label>
+    <input type="password" id="authPass" required dir="ltr" style="text-align:left">
+    <label>اسمك (للتسجيل الجديد بس)</label>
+    <input type="text" id="authName" placeholder="مثال: أحمد">
+    <button class="btn" id="btnLogin" type="button">دخول</button>
+    <button class="btn purple" id="btnSignup" type="button" style="margin-right:6px">تسجيل جديد</button>
+    <div class="hint" id="authHint"></div>
+  </form>
 </div>
 
 <div class="sheet" id="deskPanel">
