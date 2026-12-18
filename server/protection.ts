@@ -24,6 +24,12 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   return Math.min(max, Math.max(min, n));
 }
 
+/** A non-finite threshold (corrupt stored config bypassing clampProtection)
+ *  must never silently disable a guard — fall back to the default instead. */
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
 export function clampProtection(p: ProtectionConfig): ProtectionConfig {
   return {
     dailyLossLimitR: clampNumber(p.dailyLossLimitR, 0.5, 20, 3),
@@ -60,7 +66,7 @@ export interface PaperProtectionState {
 
 /** Realized paper PnL today (UTC day) in R units, from actual closed paper trades. */
 export function paperDayRealizedR(paper: PaperProtectionState, nowMs: number): number {
-  if (!(paper.riskUsdPerR > 0)) return 0;
+  if (!Number.isFinite(paper.riskUsdPerR) || !(paper.riskUsdPerR > 0)) return 0;
   const start = utcDayStart(nowMs);
   let usd = 0;
   for (const t of paper.closed) {
@@ -88,12 +94,15 @@ export function dayRealizedR(signals: StoredSignal[], nowMs: number): DailyPnLR 
     const res = s.outcomes.resolution;
     if (res !== 'TP1_FIRST' && res !== 'SL_FIRST') continue;
     const at = s.outcomes.resolvedAt ?? 0;
-    if (at < start || at > nowMs) continue;
+    // A NaN resolvedAt fails both comparisons and would count as "today".
+    if (!Number.isFinite(at) || at < start || at > nowMs) continue;
     resolvedToday++;
     if (res === 'TP1_FIRST') {
       // True R multiple from the strategy constants (TP1 = ~1.25R), consistent
-      // with the learning system - a win is no longer a flat +1.
-      totalR += realizedR(s);
+      // with the learning system - a win is no longer a flat +1. A non-finite
+      // R (corrupt entry/stop/target) contributes 0, never NaN to the breaker.
+      const r = realizedR(s);
+      if (Number.isFinite(r)) totalR += r;
       winsToday++;
     } else {
       totalR -= 1;
@@ -123,7 +132,12 @@ function unrealizedAdverseR(signals: StoredSignal[]): number {
     if (!(stopDistPct > 0)) continue;
     const mae = s.outcomes.windows.h4.maePercent;
     const adverse = Math.max(0, -mae);
-    if (adverse > 0) r += adverse / stopDistPct;
+    if (adverse > 0) {
+      const contribution = adverse / stopDistPct;
+      // NaN must not poison the sum (it would un-trip the breaker); an
+      // infinite adverse move still counts and trips it, as before.
+      if (!Number.isNaN(contribution)) r += contribution;
+    }
   }
   return r;
 }
@@ -139,11 +153,14 @@ export function evaluateCircuitBreaker(
   // With a real paper account, use the worse of the signal-based and the actual paper result.
   if (paper) pnl.realizedR = Math.min(pnl.realizedR, paperDayRealizedR(paper, nowMs));
   const totalR = pnl.realizedR + unrealizedR;
+  // A NaN/Infinity limit would make the comparison always false (breaker
+  // silently off); a NaN total means corrupt PnL — fail closed and trip.
+  const limit = finiteOr(config.dailyLossLimitR, DEFAULT_PROTECTION.dailyLossLimitR);
   return {
-    tripped: totalR <= -Math.abs(config.dailyLossLimitR),
+    tripped: Number.isNaN(totalR) || totalR <= -Math.abs(limit),
     realizedR: pnl.realizedR,
     unrealizedR,
-    limit: config.dailyLossLimitR,
+    limit,
     resolvedToday: pnl.resolvedToday,
     lossesToday: pnl.lossesToday,
     dayStartMs: utcDayStart(nowMs),
@@ -206,10 +223,11 @@ export interface ExpiryCandidate {
 
 /** Unexecuted OPEN buy signals older than the expiry window. */
 export function findExpiredSignals(signals: StoredSignal[], config: ProtectionConfig, nowMs: number): ExpiryCandidate[] {
-  const cutoffMs = config.signalExpiryHours * 3600_000;
+  const cutoffMs = finiteOr(config.signalExpiryHours, DEFAULT_PROTECTION.signalExpiryHours) * 3600_000;
   const out: ExpiryCandidate[] = [];
   for (const s of signals) {
     if (!isActionableOpenBuy(s)) continue;
+    if (!Number.isFinite(s.generatedAt)) continue;
     const age = nowMs - s.generatedAt;
     if (age > cutoffMs) out.push({ id: s.id, generatedAt: s.generatedAt, ageHours: Math.round((age / 3600_000) * 10) / 10 });
   }
@@ -247,6 +265,10 @@ export function choppyCooldownState(
   cooldownHours: number,
   nowMs: number,
 ): ChoppyCooldownState {
+  // Non-finite thresholds must not disable the guard; a +Infinity cooldown
+  // (permanent block) is preserved, NaN/−Infinity fall back to the default.
+  maxLosses = finiteOr(maxLosses, DEFAULT_PROTECTION.choppyLossStreak);
+  if (Number.isNaN(cooldownHours) || cooldownHours === -Infinity) cooldownHours = DEFAULT_PROTECTION.choppyCooldownHours;
   const resolved = trades
     .filter((trade) => Number.isFinite(trade.closedAt) && trade.closedAt > 0 && trade.closedAt <= nowMs)
     .sort((a, b) => a.closedAt - b.closedAt);
@@ -294,40 +316,44 @@ export function protectionVerdict(
     return { allow: false, reason: 'CHOPPY_COOLDOWN', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   const slCount = stoplossGuardCount(signals, candidateAsset, config.stoplossGuardHours, nowMs);
-  if (slCount >= config.stoplossGuardMax) {
+  if (slCount >= finiteOr(config.stoplossGuardMax, DEFAULT_PROTECTION.stoplossGuardMax)) {
     return { allow: false, reason: 'STOPLOSS_GUARD', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   if (lossCooldownActive(signals, candidateAsset, config.lossCooldownHours, nowMs)) {
     return { allow: false, reason: 'LOSS_COOLDOWN', breaker, projected: currentExposure(signals, config, paperAssets).effectiveExposure };
   }
   const projected = projectedExposure(signals, config, candidateAsset, paperAssets);
-  if (projected > config.maxConcurrentSignals) {
+  if (projected > finiteOr(config.maxConcurrentSignals, DEFAULT_PROTECTION.maxConcurrentSignals)) {
     return { allow: false, reason: 'EXPOSURE_CAP', breaker, projected };
   }
   return { allow: true, reason: null, breaker, projected };
 }
 /** Number of stop-loss resolutions for the asset inside the StoplossGuard window. */
 export function stoplossGuardCount(signals: StoredSignal[], asset: string, windowHours: number, nowMs: number): number {
+  // NaN/−Infinity window would count nothing (guard off); +Infinity counts all history.
+  if (Number.isNaN(windowHours) || windowHours === -Infinity) windowHours = DEFAULT_PROTECTION.stoplossGuardHours;
   const start = nowMs - windowHours * 3600_000;
   let count = 0;
   for (const s of signals) {
     if (s.isGateBlocked || s.asset !== asset || s.spotAction !== 'SPOT_BUY') continue;
     if (s.outcomes.resolution !== 'SL_FIRST') continue;
     const at = s.outcomes.resolvedAt ?? 0;
-    if (at >= start && at <= nowMs) count++;
+    if (Number.isFinite(at) && at >= start && at <= nowMs) count++;
   }
   return count;
 }
 
 /** True while the asset is still cooling down after its most recent stop-loss. */
 export function lossCooldownActive(signals: StoredSignal[], asset: string, cooldownHours: number, nowMs: number): boolean {
+  // NaN cooldown would silently disable the guard; +Infinity stays permanent.
+  if (Number.isNaN(cooldownHours) || cooldownHours === -Infinity) cooldownHours = DEFAULT_PROTECTION.lossCooldownHours;
   if (cooldownHours <= 0) return false;
   let lastSlAt = 0;
   for (const s of signals) {
     if (s.isGateBlocked || s.asset !== asset || s.spotAction !== 'SPOT_BUY') continue;
     if (s.outcomes.resolution !== 'SL_FIRST') continue;
     const at = s.outcomes.resolvedAt ?? 0;
-    if (at > lastSlAt) lastSlAt = at;
+    if (Number.isFinite(at) && at > lastSlAt) lastSlAt = at;
   }
   return lastSlAt > 0 && nowMs - lastSlAt < cooldownHours * 3600_000;
 }

@@ -155,6 +155,8 @@ export function runBacktest(
   const feeRate = (opts.feePercent * 2 + opts.slippagePercent) / 100;
   let equity = opts.initialEquity;
   let position: OpenPosition | null = null;
+  // إشارة تولّدت عند إغلاق شمعة وتنتظر التنفيذ على افتتاح الشمعة التالية
+  let pendingEntry: { score: number; atr14: number } | null = null;
   let cooldownUntil = -1;
   let hPtr = -1; // monotonic pointer into htfLast1hIndex
   let dPtr = -1; // monotonic pointer into dailyLast1hIndex
@@ -178,7 +180,41 @@ export function runBacktest(
     while (hPtr + 1 < htfLast1hIndex.length && htfLast1hIndex[hPtr + 1] < i) hPtr++;
     while (dPtr + 1 < dailyLast1hIndex.length && dailyLast1hIndex[dPtr + 1] < i) dPtr++;
 
-    // ─── 1) إدارة مركز مفتوح (افتُتح في شمعة سابقة) ───
+    // ─── 0) تنفيذ إشارة الشمعة السابقة على افتتاح هذه الشمعة ───
+    // الإشارة تُعرف فقط عند إغلاق شمعتها، فلا يصح التنفيذ على نفس الإغلاق؛
+    // أول سعر قابل للتنفيذ هو افتتاح الشمعة التالية. الأهداف والوقف والحجم
+    // تُحسب من سعر التنفيذ الفعلي وبـ ATR وقت الإشارة، ثم تُدار الصفقة على
+    // نطاق هذه الشمعة كاملاً في الخطوة التالية (الدخول كان عند افتتاحها).
+    if (pendingEntry && !position) {
+      const entryPrice = candle.open;
+      const targets = computeRiskTargets(entryPrice, pendingEntry.atr14);
+      const riskAmount = equity * (opts.riskPercent / 100);
+      const perUnitRisk = Math.max(entryPrice - targets.stopLoss, entryPrice * 0.001);
+      let qty = riskAmount / perUnitRisk;
+      const notional = qty * entryPrice;
+      if (notional > equity * 0.95) qty = (equity * 0.95) / entryPrice;
+      const entryFeeTotal = qty * entryPrice * feeRate;
+      position = {
+        entry: entryPrice,
+        entryTime: candle.time,
+        qty,
+        stop: targets.stopLoss,
+        tp1: targets.target1,
+        tp2: targets.target2,
+        tp3: targets.target3,
+        remainingRatio: 1,
+        tp1Taken: false,
+        tp2Taken: false,
+        realizedPnl: 0,
+        entryFeeTotal,
+        score: pendingEntry.score,
+        trailAtr: pendingEntry.atr14,
+        trailPeak: entryPrice,
+      };
+      pendingEntry = null;
+    }
+
+    // ─── 1) إدارة مركز مفتوح (افتُتح عند افتتاح هذه الشمعة أو قبلها) ───
     if (position) {
       const stopAtCandleStart = position.stop;
       // الوقف أولاً (متحفظ) — مع معالجة فجوة الفتح + انزلاق تنفيذي واقعي
@@ -305,30 +341,9 @@ export function runBacktest(
           (opts.adxFloor <= 0 || snap.adx14 >= opts.adxFloor);
 
         if (entryAllowed) {
-          const targets = computeRiskTargets(snap.close, snap.atr14);
-          const riskAmount = equity * (opts.riskPercent / 100);
-          const perUnitRisk = Math.max(snap.close - targets.stopLoss, snap.close * 0.001);
-          let qty = riskAmount / perUnitRisk;
-          const notional = qty * snap.close;
-          if (notional > equity * 0.95) qty = (equity * 0.95) / snap.close;
-          const entryFeeTotal = qty * snap.close * feeRate;
-          position = {
-            entry: snap.close,
-            entryTime: candle.time,
-            qty,
-            stop: targets.stopLoss,
-            tp1: targets.target1,
-            tp2: targets.target2,
-            tp3: targets.target3,
-            remainingRatio: 1,
-            tp1Taken: false,
-            tp2Taken: false,
-            realizedPnl: 0,
-            entryFeeTotal,
-            score: sig.convictionScore,
-            trailAtr: snap.atr14,
-            trailPeak: snap.close,
-          };
+          // لا تنفيذ على إغلاق شمعة الإشارة: تُحفظ الإشارة وتُنفذ على افتتاح
+          // الشمعة التالية (الخطوة 0). إشارة آخر شمعة لا تُنفذ لعدم وجود تالية.
+          pendingEntry = { score: sig.convictionScore, atr14: snap.atr14 };
         }
       }
     }
@@ -443,6 +458,7 @@ export function runBacktest(
       'بوابة التمويل معطلة داخل الباك تست (التمويل التاريخي غير متاح مجاناً)',
       'طبقة السيولة (DefiLlama) معطلة داخل الباك تست — بياناتها التاريخية غير متاحة مجاناً',
       'زخم 24h صفر داخل الباك تست، وعوامل OI والخوف والطمع والحيتان وبوابة ماكرو البيتكوين وجدار دفتر الأوامر كلها مطفية — الباك تست نسخة مختصرة من اللايف، فمقارنة أرقام اللايف بالباك تست حرفياً غير دقيقة',
+      'الدخول يُنفذ على افتتاح الشمعة التالية لشمعة الإشارة (لا على إغلاق شمعة الإشارة نفسها)، والوقف والأهداف محسوبان من سعر التنفيذ الفعلي وبـ ATR وقت الإشارة',
       'الوقف يُنفذ بأسلوب متحفظ: لو الوقف والهدف في نفس الشمعة يُحسب الوقف أولاً',
       'العمولة 0.1% لكل جانب، مع انزلاق تفيذي 15% من ATR عند ضرب الوقف (محاكاة لواقع أوامر Stop-Market)',
       'أقصى تراجع مقاس عند إغلاق الصفقات فقط — انخفاض الأوفري بين الصفقات غير مرصود فيه',

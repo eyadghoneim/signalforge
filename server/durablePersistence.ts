@@ -140,6 +140,17 @@ export function buildPgSslConfig(connectionString = ''): { rejectUnauthorized: b
   return ca ? { rejectUnauthorized, ca } : { rejectUnauthorized };
 }
 
+/**
+ * Bound on queued (not yet started) writes. If the DB is unreachable, writes
+ * would otherwise pile up in memory without limit. When the queue is full the
+ * OLDEST queued write is dropped (the in-flight write is never dropped), so
+ * the newest state (config/paper/biases) is always retained and persisted once
+ * the DB recovers; dropped appends (logs/signals/lessons) are lost. Every drop
+ * is counted, logged, and surfaced via lastPersistenceError (degraded mode).
+ * The in-memory cache is unaffected either way.
+ */
+const MAX_PENDING_WRITES = 1000;
+
 export class PostgresDurableStore implements DurableStore {
   private readonly pool: Pool;
   private config: BotConfig;
@@ -148,7 +159,10 @@ export class PostgresDurableStore implements DurableStore {
   private biases: Record<string, number>;
   private lessons: LearningLesson[];
   private paper: PaperAccount | null;
-  private writeChain: Promise<void> = Promise.resolve();
+  private writeQueue: Array<() => Promise<void>> = [];
+  private draining = false;
+  private drainPromise: Promise<void> | null = null;
+  private droppedWrites = 0;
   // عدّاد رتيب لمعرّفات السجل: يبدأ من طابع زمني حتى لا يكرر نفس المتتالية بعد إعادة التشغيل.
   private logSeq: number = Date.now();
 
@@ -161,6 +175,7 @@ export class PostgresDurableStore implements DurableStore {
     lessons: LearningLesson[],
     paper: PaperAccount | null,
   ) {
+    PostgresDurableStore.attachPoolErrorHandler(pool);
     this.pool = pool;
     this.config = config;
     this.signals = signals;
@@ -171,6 +186,23 @@ export class PostgresDurableStore implements DurableStore {
   }
 
   private static lastPersistenceError: string | null = null;
+  private static poolsWithErrorHandler = new WeakSet<Pool>();
+
+  /**
+   * pg emits 'error' on the pool when an idle client connection drops; with no
+   * listener that is an unhandled EventEmitter error and crashes the process.
+   * Log it and mark persistence degraded instead — the pool replaces the dead
+   * client on the next query. Attached once per pool, as soon as it exists.
+   */
+  private static attachPoolErrorHandler(pool: Pool): void {
+    if (typeof pool.on !== 'function' || PostgresDurableStore.poolsWithErrorHandler.has(pool)) return;
+    PostgresDurableStore.poolsWithErrorHandler.add(pool);
+    pool.on('error', (error) => {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      PostgresDurableStore.lastPersistenceError = errMsg;
+      console.error(`Durable PostgreSQL pool error (idle connection dropped, process kept alive): ${errMsg}`);
+    });
+  }
 
   public static getLastPersistenceError(): string | null {
     return PostgresDurableStore.lastPersistenceError;
@@ -192,6 +224,8 @@ export class PostgresDurableStore implements DurableStore {
       idleTimeoutMillis: 30_000,
       ssl: buildPgSslConfig(connectionString),
     });
+    // Before any query: an idle-client drop during boot must not crash either.
+    PostgresDurableStore.attachPoolErrorHandler(pool);
 
     try {
       await pool.query('SELECT 1');
@@ -363,14 +397,37 @@ export class PostgresDurableStore implements DurableStore {
   }
 
   private enqueue(task: () => Promise<void>): void {
-    this.writeChain = this.writeChain.then(async () => {
-      await task();
-      PostgresDurableStore.lastPersistenceError = null;
-    }).catch((error) => {
-      const errMsg = error instanceof Error ? error.message : String(error);
+    if (this.writeQueue.length >= MAX_PENDING_WRITES) {
+      this.writeQueue.shift();
+      this.droppedWrites += 1;
+      const errMsg = `Durable storage write queue full (${MAX_PENDING_WRITES} pending); dropped oldest queued write (${this.droppedWrites} dropped total)`;
       PostgresDurableStore.lastPersistenceError = errMsg;
-      console.error(`Durable storage write failed (degraded): ${errMsg}`);
-    });
+      console.error(errMsg);
+    }
+    this.writeQueue.push(task);
+    this.startDrain();
+  }
+
+  private startDrain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    this.drainPromise = (async () => {
+      try {
+        while (this.writeQueue.length > 0) {
+          const task = this.writeQueue.shift() as () => Promise<void>;
+          try {
+            await task();
+            PostgresDurableStore.lastPersistenceError = null;
+          } catch (error) {
+            const errMsg = error instanceof Error ? error.message : String(error);
+            PostgresDurableStore.lastPersistenceError = errMsg;
+            console.error(`Durable storage write failed (degraded): ${errMsg}`);
+          }
+        }
+      } finally {
+        this.draining = false;
+      }
+    })();
   }
 
   loadConfig(fallback: BotConfig): BotConfig {
@@ -526,7 +583,7 @@ export class PostgresDurableStore implements DurableStore {
   }
 
   async flush(): Promise<void> {
-    await this.writeChain;
+    await this.drainPromise;
   }
 
   async close(): Promise<void> {

@@ -67,6 +67,8 @@ export interface BuildSignalContext {
 // pure; backtests pass funding=null so they are unaffected.
 export function fundingSqueezePenalty(fundingPct8h: number): number {
   const gate = STRATEGY_THRESHOLDS.FUNDING_SQUEEZE_PCT_8H;
+  // NaN/−Infinity: no measurable squeeze; +Infinity is the extreme case → max penalty.
+  if (!Number.isFinite(fundingPct8h)) return fundingPct8h > 0 ? 18 : 0;
   if (!(fundingPct8h > gate)) return 0;
   const ratio = fundingPct8h / gate;
   return Math.max(2, Math.min(18, Math.round(12 * Math.log2(ratio))));
@@ -79,7 +81,9 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
   let learningBiasValue = 0;
 
   const add = (tag: SignalReason['tag'], adjustment: number, textAr: string): void => {
-    if (adjustment === 0) return;
+    // A non-finite adjustment (corrupt external layer) must never reach the
+    // score: NaN would poison it silently, +Infinity would clamp to a STRONG_BUY.
+    if (!Number.isFinite(adjustment) || adjustment === 0) return;
     score += adjustment;
     reasons.push({ tag, adjustment, textAr });
   };
@@ -116,11 +120,11 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
   else if (s.rvol <= 0.6) add('RVOL', -6, `فوليوم ضعيف (${s.rvol.toFixed(1)}x المتوسط)`);
 
   // 6. زخم 24 ساعة
-  if (change24h >= 2.5) add('MOMENTUM', 5, `زخم 24h موجب (+${change24h.toFixed(1)}%)`);
-  else if (change24h <= -2.5) add('MOMENTUM', -5, `زخم 24h سالب (${change24h.toFixed(1)}%)`);
+  if (Number.isFinite(change24h) && change24h >= 2.5) add('MOMENTUM', 5, `زخم 24h موجب (+${change24h.toFixed(1)}%)`);
+  else if (Number.isFinite(change24h) && change24h <= -2.5) add('MOMENTUM', -5, `زخم 24h سالب (${change24h.toFixed(1)}%)`);
 
-  // 7. تمويل العقود
-  if (fundingPct8h !== null) {
+  // 7. تمويل العقود (قيمة غير محدودة لا تُسجَّل هنا؛ بوابة الشراء أدناه تحجبها)
+  if (fundingPct8h !== null && Number.isFinite(fundingPct8h)) {
     if (fundingPct8h > STRATEGY_THRESHOLDS.FUNDING_SQUEEZE_PCT_8H)
       add('FUNDING', -fundingSqueezePenalty(fundingPct8h), `تمويل مرتفع (${fundingPct8h.toFixed(3)}%/8h) — خطر تصفية المشترين`);
     else if (fundingPct8h <= 0) add('FUNDING', 2, 'تمويل صفر أو سالب — لا ضغط شراء مفرط');
@@ -181,7 +185,7 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
     add('FNG', fngAdj, `Fear & Greed: ${fv} (${ctx.fng ? ctx.fng.classification : 'n/a'})`);
   }
   // Whale netflow: net exchange deposits = potential sell pressure; net withdrawals = accumulation.
-  if (ctx.whale && ctx.whale.txCount > 0) {
+  if (ctx.whale && ctx.whale.txCount > 0 && Number.isFinite(ctx.whale.netInflowUsd)) {
     const wn = ctx.whale.netInflowUsd;
     const wAdj = whaleAdjustmentInner(wn);
     if (wAdj !== 0) {
@@ -213,11 +217,13 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
   if (ctx.tagBias) {
     const regime = ctx.daily ? (ctx.daily.bearish ? 'BEARISH' : ctx.daily.bullish ? 'BULLISH' : 'UNKNOWN') : 'UNKNOWN';
     const bias = biasForReasonsRegime(Array.from(new Set(reasons.map((r) => r.tag))), regime, ctx.tagBias);
-    if (bias !== 0) {
+    if (Number.isFinite(bias) && bias !== 0) {
       score = Math.max(0, Math.min(100, score + bias));
       learningBiasValue = bias;
     }
   }
+  // Invariant: the score reaching type derivation is always finite.
+  if (!Number.isFinite(score)) score = 50;
   let { signalType, spotAction } = deriveSignalTypeAndAction(score);
   if (hardBearish && spotAction !== 'SPOT_SELL_ALL') {
     signalType = score <= STRATEGY_THRESHOLDS.STRONG_SELL_MAX_SCORE ? 'STRONG_SELL' : 'SELL';
@@ -244,22 +250,28 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
         : 'الفريم اليومي هابط (تحت EMA50) — الدخول ضد الماكرو ممنوع';
       reasons.push({ tag: 'HTF', adjustment: 0, textAr: blockReasonAr });
     }
-    // 2) بوابة السوق العرضي
-    else if (ctx.gates.chop && s.adx14 < STRATEGY_THRESHOLDS.CHOP_ADX_MAX) {
+    // 2) بوابة السوق العرضي (ADX غير محدود = بيانات تالفة → حجب احترازي، لا تخطٍّ صامت)
+    else if (ctx.gates.chop && (!Number.isFinite(s.adx14) || s.adx14 < STRATEGY_THRESHOLDS.CHOP_ADX_MAX)) {
       regimeGateStatus = 'CHOP_BLOCKED';
-      blockReasonAr = `سوق عرضي خامل (ADX<${STRATEGY_THRESHOLDS.CHOP_ADX_MAX}) — الدخول هنا يأكل العمولات في ذبذبة بلا اتجاه`;
+      blockReasonAr = Number.isFinite(s.adx14)
+        ? `سوق عرضي خامل (ADX<${STRATEGY_THRESHOLDS.CHOP_ADX_MAX}) — الدخول هنا يأكل العمولات في ذبذبة بلا اتجاه`
+        : 'بيانات ADX تالفة (قيمة غير محدودة) — الدخول محجوب احترازياً';
       reasons.push({ tag: 'ADX', adjustment: 0, textAr: blockReasonAr });
     }
-    // 3) بوابة الفوليوم
-    else if (ctx.gates.rvol && s.rvol < STRATEGY_THRESHOLDS.RVOL_BLOCK_MAX) {
+    // 3) بوابة الفوليوم (RVOL غير محدود يحجب أيضاً)
+    else if (ctx.gates.rvol && (!Number.isFinite(s.rvol) || s.rvol < STRATEGY_THRESHOLDS.RVOL_BLOCK_MAX)) {
       regimeGateStatus = 'RVOL_BLOCKED';
-      blockReasonAr = `كسر بفوليوم شبه معدوم (RVOL ${s.rvol.toFixed(2)}x) — فخ سيولة كاذب محتمل`;
+      blockReasonAr = Number.isFinite(s.rvol)
+        ? `كسر بفوليوم شبه معدوم (RVOL ${s.rvol.toFixed(2)}x) — فخ سيولة كاذب محتمل`
+        : 'بيانات RVOL تالفة (قيمة غير محدودة) — الدخول محجوب احترازياً';
       reasons.push({ tag: 'RVOL', adjustment: 0, textAr: blockReasonAr });
     }
-    // 4) بوابة التمويل
-    else if (ctx.gates.funding && fundingPct8h !== null && fundingPct8h > STRATEGY_THRESHOLDS.FUNDING_SQUEEZE_PCT_8H) {
+    // 4) بوابة التمويل (تمويل حاضر لكن غير محدود = بيانات تالفة → حجب، بخلاف null = لا بيانات)
+    else if (ctx.gates.funding && fundingPct8h !== null && (!Number.isFinite(fundingPct8h) || fundingPct8h > STRATEGY_THRESHOLDS.FUNDING_SQUEEZE_PCT_8H)) {
       regimeGateStatus = 'SQUEEZE_BLOCKED';
-      blockReasonAr = `تمويل العقود مرتفع (${fundingPct8h.toFixed(3)}%/8h) — خطر تصفية عقود الشراء`;
+      blockReasonAr = Number.isFinite(fundingPct8h)
+        ? `تمويل العقود مرتفع (${fundingPct8h.toFixed(3)}%/8h) — خطر تصفية عقود الشراء`
+        : 'بيانات تمويل العقود تالفة (قيمة غير محدودة) — الدخول محجوب احترازياً';
       reasons.push({ tag: 'FUNDING', adjustment: 0, textAr: blockReasonAr });
     }
     // 5) بوابة فترات حظر الماكرو (Macro Blackout Gate: FOMC / CPI / NFP)
@@ -270,7 +282,14 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
       reasons.push({ tag: 'MACRO', adjustment: 0, textAr: blockReasonAr });
     }
 
-    if (regimeGateStatus !== 'CLEAR') {
+    // سعر دخول غير صالح (NaN/Infinity/≤0): لا شراء مهما كانت الدرجة — الوقف والأهداف بلا معنى.
+    // ليست بوابة نظام (regimeGateStatus يبقى CLEAR) بل رفض بيانات تالفة.
+    if (regimeGateStatus === 'CLEAR' && !(Number.isFinite(s.close) && s.close > 0)) {
+      signalType = 'NO_TRADE';
+      spotAction = 'SPOT_HOLD';
+      blockReasonAr = 'سعر الدخول غير صالح (بيانات سعر تالفة) — الشراء محجوب احترازياً';
+      reasons.push({ tag: 'TREND', adjustment: 0, textAr: blockReasonAr });
+    } else if (regimeGateStatus !== 'CLEAR') {
       signalType = 'NO_TRADE';
       spotAction = 'SPOT_HOLD';
       if (buyScore >= STRATEGY_THRESHOLDS.ENTRY_QUALITY_MIN_SCORE) {
@@ -290,10 +309,11 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
   // (no-fake-data policy). NOTE: the backtest cannot reproduce wall-adjusted
   // targets (no historical order books) — a disclosed live-vs-backtest divergence.
   const entryPrice = s.close;
-  const realAskWall = ctx.orderBookDepth && !ctx.orderBookDepth.isSimulated
+  const realAskWall = ctx.orderBookDepth && !ctx.orderBookDepth.isSimulated && Number.isFinite(ctx.orderBookDepth.askWall?.price)
     ? ctx.orderBookDepth.askWall
     : null;
-  const targets = computeRiskTargets(entryPrice, s.atr14, {
+  // ATR غير محدود → 0 فيفعّل computeRiskTargets بديله النسبي بدل أهداف Infinity/NaN.
+  const targets = computeRiskTargets(entryPrice, Number.isFinite(s.atr14) ? s.atr14 : 0, {
     askWall: realAskWall ?? null,
   });
   if (targets.liquidityAdjusted) {
@@ -351,7 +371,7 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
     dataSource: ctx.dataSource,
     htfAvailable: htf !== null,
     // ─── حقول v2.0 ───
-    entryZone: ctx.entryZone
+    entryZone: ctx.entryZone && Number.isFinite(ctx.entryZone.low) && Number.isFinite(ctx.entryZone.high)
       ? (() => {
           const tick = tickSizeForPrice(s.close);
           const decimals = Math.max(0, Math.ceil(-Math.log10(tick)));
@@ -367,7 +387,7 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
     chaseWarning: s.close - s.ema21 > STRATEGY_THRESHOLDS.CHASE_ATR_DISTANCE * s.atr14,
     smc: ctx.smc ?? null,
     liquidity: ctx.liquidity
-      ? { adjustment: ctx.liquidity.totalAdjustment, verdict: ctx.liquidity.verdict, summaryAr: ctx.liquidity.summaryAr, summaryEn: ctx.liquidity.summaryEn }
+      ? { adjustment: Number.isFinite(ctx.liquidity.totalAdjustment) ? ctx.liquidity.totalAdjustment : 0, verdict: ctx.liquidity.verdict, summaryAr: ctx.liquidity.summaryAr, summaryEn: ctx.liquidity.summaryEn }
       : null,
     dailyTrend: ctx.daily
       ? ctx.daily.bullish && !ctx.daily.bearish

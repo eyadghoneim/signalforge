@@ -46,6 +46,9 @@ function regimeOf(s: StoredSignal): string {
 
 /** Recency weight: 30-day half-life. Signals older than ~10 half-lives weigh ~0. */
 function recencyWeight(generatedAt: number, nowMs: number): number {
+  // A non-finite timestamp is no evidence: weight 0 instead of NaN, which
+  // would poison samples/win-rate and ultimately the stored bias.
+  if (!Number.isFinite(generatedAt) || !Number.isFinite(nowMs)) return 0;
   const ageDays = Math.max(0, (nowMs - generatedAt) / 86_400_000);
   return Math.pow(0.5, ageDays / DECAY_HALF_LIFE_DAYS);
 }
@@ -53,8 +56,11 @@ function recencyWeight(generatedAt: number, nowMs: number): number {
 /** Realized R of a resolved signal: TP1 pays (target1-entry)/(entry-stop); SL costs 1R. */
 export function realizedR(s: StoredSignal): number {
   const stopDist = s.entryPrice - s.stopLoss;
-  if (!(stopDist > 0)) return 0;
-  if (s.outcomes.resolution === 'TP1_FIRST') return (s.target1 - s.entryPrice) / stopDist;
+  if (!Number.isFinite(stopDist) || !(stopDist > 0)) return 0;
+  if (s.outcomes.resolution === 'TP1_FIRST') {
+    const r = (s.target1 - s.entryPrice) / stopDist;
+    return Number.isFinite(r) ? r : 0;
+  }
   if (s.outcomes.resolution === 'SL_FIRST') return -1;
   return 0;
 }
@@ -115,12 +121,12 @@ export function computeLearningState(signals: StoredSignal[], nowMs: number = Da
   const perTag = computeTagStats(signals, nowMs);
   const biases: Record<string, number> = {};
   for (const t of perTag) {
-    if (t.samples < MIN_SAMPLES) {
+    if (!Number.isFinite(t.samples) || t.samples < MIN_SAMPLES) {
       biases[t.key] = 0;
       continue;
     }
     const dev = t.winRatePercent - baseline;
-    if (Math.abs(dev) < MIN_DEVIATION_POINTS) {
+    if (!Number.isFinite(dev) || Math.abs(dev) < MIN_DEVIATION_POINTS) {
       biases[t.key] = 0;
       continue;
     }
@@ -146,8 +152,9 @@ export function diffLessons(
   const statsByKey = new Map(perTag.map((t) => [t.key, t]));
   const lessons: LearningLesson[] = [];
   for (const key of Object.keys(newBiases)) {
-    const from = oldBiases[key] ?? 0;
-    const to = newBiases[key];
+    // Non-finite stored biases read as 0, so NaN never emits a lesson every cycle.
+    const from = Number.isFinite(oldBiases[key]) ? oldBiases[key] : 0;
+    const to = Number.isFinite(newBiases[key]) ? newBiases[key] : 0;
     if (from === to) continue;
     const st = statsByKey.get(key);
     lessons.push({
@@ -166,13 +173,18 @@ export function diffLessons(
 }
 
 function clampBias(sum: number): number {
+  // NaN must never reach the score; ±Infinity from huge finite biases still clamps.
+  if (Number.isNaN(sum)) return 0;
   return Math.max(-MAX_APPLIED_BIAS, Math.min(MAX_APPLIED_BIAS, sum));
 }
 
 /** Plain-tag lookup (kept for simple configurations and tests). */
 export function biasForReasons(reasonTags: string[], biases: Record<string, number>): number {
   let sum = 0;
-  for (const t of new Set(reasonTags)) sum += biases[t] ?? 0;
+  for (const t of new Set(reasonTags)) {
+    const v = biases[t];
+    if (Number.isFinite(v)) sum += v;
+  }
   return clampBias(sum);
 }
 
@@ -183,7 +195,9 @@ export function biasForReasons(reasonTags: string[], biases: Record<string, numb
 export function biasForReasonsRegime(reasonTags: string[], regime: string, biases: Record<string, number>): number {
   let sum = 0;
   for (const t of new Set(reasonTags)) {
-    sum += biases[`${t}|${regime}`] ?? biases[t] ?? 0;
+    const regimeBias = biases[`${t}|${regime}`];
+    const v = Number.isFinite(regimeBias) ? regimeBias : biases[t];
+    if (Number.isFinite(v)) sum += v;
   }
   return clampBias(sum);
 }
