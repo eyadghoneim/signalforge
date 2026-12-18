@@ -308,7 +308,8 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
   // when every live venue fails — a fabricated wall must never adjust live TPs
   // (no-fake-data policy). NOTE: the backtest cannot reproduce wall-adjusted
   // targets (no historical order books) — a disclosed live-vs-backtest divergence.
-  const entryPrice = s.close;
+  // Corrupt close: entry/targets become finite zeros, never NaN in a stored signal.
+  const entryPrice = Number.isFinite(s.close) && s.close > 0 ? s.close : 0;
   const realAskWall = ctx.orderBookDepth && !ctx.orderBookDepth.isSimulated && Number.isFinite(ctx.orderBookDepth.askWall?.price)
     ? ctx.orderBookDepth.askWall
     : null;
@@ -384,7 +385,9 @@ export function buildSignal(ctx: BuildSignalContext): Signal {
           };
         })()
       : null,
-    chaseWarning: s.close - s.ema21 > STRATEGY_THRESHOLDS.CHASE_ATR_DISTANCE * s.atr14,
+    chaseWarning: Number.isFinite(s.close) && Number.isFinite(s.ema21) && Number.isFinite(s.atr14)
+      ? s.close - s.ema21 > STRATEGY_THRESHOLDS.CHASE_ATR_DISTANCE * s.atr14
+      : false,
     smc: ctx.smc ?? null,
     liquidity: ctx.liquidity
       ? { adjustment: Number.isFinite(ctx.liquidity.totalAdjustment) ? ctx.liquidity.totalAdjustment : 0, verdict: ctx.liquidity.verdict, summaryAr: ctx.liquidity.summaryAr, summaryEn: ctx.liquidity.summaryEn }

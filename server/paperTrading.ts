@@ -127,11 +127,21 @@ export function openBuy(
   maxOpenPositions = DEFAULT_PROTECTION.maxConcurrentSignals,
   markPrices: Partial<Record<SupportedAsset, number>> = {},
 ): PaperAccount {
-  const markEntry = signal.entryPrice;
+  // Fill at the live ticker price when the caller supplies one (markPrices
+  // carries the current price for this asset), not at the closed-candle
+  // close the signal was computed on. Stop/targets shift by the same delta
+  // so the planned risk/reward distances are preserved exactly.
+  const livePrice = markPrices[signal.asset];
+  const markEntry = Number.isFinite(livePrice) && (livePrice as number) > 0 ? (livePrice as number) : signal.entryPrice;
+  const delta = Number.isFinite(signal.entryPrice) ? markEntry - signal.entryPrice : 0;
   const entry = buyFillPrice(markEntry);
-  const stop = signal.stopLoss;
+  const stop = signal.stopLoss + delta;
+  const tp1 = signal.target1 + delta;
+  const tp2 = signal.target2 + delta;
+  const tp3 = signal.target3 + delta;
   const riskDistance = entry - stop;
   if (!Number.isFinite(markEntry) || markEntry <= 0 || !Number.isFinite(entry) || !(riskDistance > 0)) return acct;
+  if (![stop, tp1, tp2, tp3].every(Number.isFinite) || !(tp1 > entry)) return acct;
   const positionCap = Math.max(1, Math.floor(Number(maxOpenPositions) || DEFAULT_PROTECTION.maxConcurrentSignals));
   if (acct.open.length >= positionCap) return acct;
   if (acct.open.some((p) => p.asset === signal.asset)) return acct; // مركز واحد لكل أصل
@@ -154,9 +164,9 @@ export function openBuy(
     asset: signal.asset,
     entry,
     stop,
-    tp1: signal.target1,
-    tp2: signal.target2,
-    tp3: signal.target3,
+    tp1,
+    tp2,
+    tp3,
     qty,
     qtyOpen: qty,
     feesPaid: entryFee,

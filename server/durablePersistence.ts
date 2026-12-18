@@ -42,6 +42,8 @@ export interface DurableStore {
   flush(): Promise<void>;
   close(): Promise<void>;
   getLastError?(): string | null;
+  /** Real round-trip to the database (SELECT 1); false when unreachable. */
+  ping?(): Promise<boolean>;
 }
 
 type StateKey = 'config' | 'learning' | 'paper';
@@ -576,6 +578,22 @@ export class PostgresDurableStore implements DurableStore {
         ['paper', JSON.stringify(account), Date.now()],
       );
     });
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      await this.pool.query('SELECT 1');
+      // Reachable again: clear the degraded flag so a transient idle
+      // disconnect does not latch. Only when no writes are still queued —
+      // a pending write must prove itself before the error is cleared.
+      if (this.writeQueue.length === 0) PostgresDurableStore.lastPersistenceError = null;
+      return true;
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      PostgresDurableStore.lastPersistenceError = errMsg;
+      console.error(`Durable storage ping failed (degraded): ${errMsg}`);
+      return false;
+    }
   }
 
   getLastError(): string | null {

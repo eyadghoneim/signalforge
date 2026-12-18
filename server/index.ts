@@ -244,7 +244,9 @@ app.get('/api/health', (_req, res) => {
     persistenceConfigured: persistence.databaseConfigured,
     persistenceStatus: persistence.status,
     lastPersistenceError: persistence.lastError,
-    paperEnginePaused,
+    paperEnginePaused: isPaperEnginePaused(),
+    paperManualPaused,
+    paperPersistencePaused: isPersistenceDegraded(),
     lastScanAt,
     macroGate: getMacroGateStatus(),
     paperLoadWarning,
@@ -293,7 +295,9 @@ app.get('/api/ready', (_req, res) => {
       },
       paper: {
         ok: !isPersistenceDegraded(),
-        paused: paperEnginePaused,
+        paused: isPaperEnginePaused(),
+        manualPaused: paperManualPaused,
+        persistencePaused: isPersistenceDegraded(),
       },
     },
   });
@@ -376,7 +380,9 @@ app.get('/api/paper', requireReadAccess, (_req, res) => {
   res.json({
     ok: true,
     account: {
-      paused: paperEnginePaused,
+      paused: isPaperEnginePaused(),
+      manualPaused: paperManualPaused,
+      persistencePaused: isPersistenceDegraded(),
       startingEquity: paperAccount.startingEquity,
       cash: paperAccount.cash,
       realizedPnl: paperAccount.realizedPnl,
@@ -679,7 +685,9 @@ app.get('/api/config', (req, res) => {
       limited: true,
       config: {
         adminRequired: Boolean(c.adminToken || process.env.BOT_ADMIN_TOKEN),
-        paperEnginePaused,
+        paperEnginePaused: isPaperEnginePaused(),
+        paperManualPaused,
+        paperPersistencePaused: isPersistenceDegraded(),
         scanIntervalSeconds: c.scanIntervalSeconds,
       },
     });
@@ -703,7 +711,9 @@ app.get('/api/config', (req, res) => {
       regimeEnabled: config.regimeEnabled,
       digestEnabled: config.digestEnabled,
       paperAlertsEnabled: config.paperAlertsEnabled,
-      paperEnginePaused,
+      paperEnginePaused: isPaperEnginePaused(),
+      paperManualPaused,
+      paperPersistencePaused: isPersistenceDegraded(),
       telegramLang: config.telegramLang,
       protection: config.protection,
     },
@@ -806,7 +816,14 @@ const lastPaperCandles = new Map<SupportedAsset, PaperCandle>();
 // Closed 1h candles per asset (newest last). Replayed against open paper positions so a delayed
 // scan cannot skip a stop or target that was hit in between.
 const lastPaperSeries = new Map<SupportedAsset, PaperCandle[]>();
-let paperEnginePaused = false;
+// Manual pause (persisted, set by /pause and /panic) is kept separate from the
+// transient persistence pause: while durable storage is degraded the paper
+// engine is effectively paused, but it must resume on its own once storage
+// recovers instead of staying stuck until a manual /resume (sticky pause).
+let paperManualPaused = false;
+function isPaperEnginePaused(): boolean {
+  return paperManualPaused || isPersistenceDegraded();
+}
 
 function telegramRuntimeConfig(): { enabled: boolean; token: string; chatId: string } {
   const config = loadConfig();
@@ -984,10 +1001,13 @@ export function startKeepaliveRunner(port: number): void {
           appendLog('WARN', `[Keepalive] Public ping returned status ${extRes.status}`);
         }
       }
-      // 3. Cloud Database heartbeat to ensure Supabase never sleeps
+      // 3. Cloud Database heartbeat to ensure Supabase never sleeps.
+      // listSignals() only reads the in-memory cache and never touches the
+      // database, so it cannot keep anything awake; ping() runs SELECT 1.
       const durable = getDurablePersistence();
-      if (durable) {
-        durable.listSignals(1);
+      if (durable?.ping) {
+        const ok = await durable.ping();
+        if (!ok) appendLog('WARN', '[Keepalive] Database ping failed; storage is degraded until it recovers');
       }
     } catch (err) {
       appendLog('WARN', `[Keepalive] Ping failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -1003,7 +1023,7 @@ async function buildPaperStatusMessage(includePositions = true): Promise<string>
   const equity = currentEquity(paperAccount, prices);
   const lines = [
     '📊 <b>SignalForge Paper Trading</b>',
-    `الحالة / Status: <b>${paperEnginePaused ? 'متوقف مؤقتًا / PAUSED' : 'يعمل / RUNNING'}</b>`,
+    `الحالة / Status: <b>${isPaperEnginePaused() ? 'متوقف مؤقتًا / PAUSED' : 'يعمل / RUNNING'}</b>`,
     `القيمة / Equity: <b>${formatPaperUsd(equity)}</b>`,
     `الكاش / Cash: ${formatPaperUsd(paperAccount.cash)}`,
     `المحقق / Realized PnL: ${formatPaperUsd(paperAccount.realizedPnl)}`,
@@ -1026,7 +1046,7 @@ async function buildPaperStatusMessage(includePositions = true): Promise<string>
 }
 
 async function handlePaperPanic(): Promise<string> {
-  paperEnginePaused = true;
+  paperManualPaused = true;
   saveConfig({ paperEnginePaused: true });
   const positions = [...paperAccount.open];
   if (positions.length === 0) {
@@ -1069,7 +1089,8 @@ async function runScanCycle(): Promise<void> {
     const protection = config.protection;
     // Never create or mutate Paper state while a configured durable database is degraded.
     // Local JSON remains available for read-only diagnostics, but it is not a durable Paper ledger.
-    if (isPersistenceDegraded()) paperEnginePaused = true;
+    // Effective pause is computed (manual || degraded) at each use site;
+    // never latch the degraded state into the manual flag.
     const nowMs = Date.now();
     let signalsNow = listSignals(500);
     const tagBias = loadTagBias();
@@ -1097,7 +1118,7 @@ async function runScanCycle(): Promise<void> {
     }
     // لقطة المحفظة قبل تغييرات هذه الدورة — لنشتق أحداث فتح/جني/قفل بدقة.
     const paperBefore = snapshotPaperAccount(paperAccount);
-    const paperSizingPrices = !paperEnginePaused && paperAccount.open.length > 0 ? await getOpenPaperPrices() : {};
+    const paperSizingPrices = !isPaperEnginePaused() && paperAccount.open.length > 0 ? await getOpenPaperPrices() : {};
 
     // ─── اتجاه البيتكوين العام وفترات حظر الماكرو لحماية المحفظة ───
     let btcMacroTrend: { isBearish: boolean; summaryAr: string } | null = null;
@@ -1235,7 +1256,7 @@ async function runScanCycle(): Promise<void> {
 
         // ─── المحفظة الورقية: فتح شراء / قفل على بيع ───
         // نقيّم على آخر شمعة مكتملة فقط (نستبعد الشمعة الجارية لتجنب تسرب زمني).
-        if (!paperEnginePaused) {
+        if (!isPaperEnginePaused()) {
           if (!gateBlocked && signal.spotAction === 'SPOT_BUY') {
             paperAccount = openBuy(
               paperAccount,
@@ -1282,7 +1303,7 @@ async function runScanCycle(): Promise<void> {
 
     // ─── المحفظة الورقية: تسيير المراكز المفتوحة بآخر الأسعار والشموع المكتملة ───
     try {
-      if (!paperEnginePaused && paperAccount.open.length > 0) {
+      if (!isPaperEnginePaused() && paperAccount.open.length > 0) {
         const prices: Partial<Record<SupportedAsset, number>> = {};
         for (const p of paperAccount.open) {
           try {
@@ -1509,7 +1530,7 @@ async function main(): Promise<void> {
   if (persistenceBlocksPaper) {
     appendLog('ERROR', `Durable PostgreSQL storage unavailable at boot; Paper engine is paused (${persistence.lastError || 'unknown error'})`);
   }
-  paperEnginePaused = persistedConfig.paperEnginePaused || persistenceBlocksPaper;
+  paperManualPaused = persistedConfig.paperEnginePaused;
   lastDigestAt = Number(persistedConfig.lastDigestAt) || 0;
 
   if (IS_DEV) {
@@ -1547,18 +1568,19 @@ async function main(): Promise<void> {
       ping: buildTelegramPingMessage,
       health: buildTelegramPingMessage,
       pause: () => {
-        paperEnginePaused = true;
+        paperManualPaused = true;
         saveConfig({ paperEnginePaused: true });
         appendLog('WARN', 'Paper engine paused from Telegram');
         return '⏸️ <b>Paper engine paused</b>\nتم إيقاف محرك التداول الورقي مؤقتًا. / Paper execution is paused.';
       },
       resume: () => {
+        // Clearing the manual flag is the user's intent even while degraded:
+        // the engine then resumes by itself when storage recovers.
+        paperManualPaused = false;
+        saveConfig({ paperEnginePaused: false });
         if (isPersistenceDegraded()) {
-          paperEnginePaused = true;
           return '⚠️ <b>Paper engine remains paused</b>\nالتخزين الدائم غير متاح حالياً؛ لن يتم استئناف Paper قبل عودة PostgreSQL. / Durable persistence is degraded; Paper execution cannot resume yet.';
         }
-        paperEnginePaused = false;
-        saveConfig({ paperEnginePaused: false });
         appendLog('INFO', 'Paper engine resumed from Telegram');
         return '▶️ <b>Paper engine resumed</b>\nتم استئناف محرك التداول الورقي. / Paper execution is active again.';
       },
