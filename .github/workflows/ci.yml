@@ -17,3 +17,9 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      # Report-only for now: surfaces known vulnerabilities (vite/semver
+      # transitive chain included) without blocking merges until the current
+      # findings are triaged and fixed.
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+        continue-on-error: true
