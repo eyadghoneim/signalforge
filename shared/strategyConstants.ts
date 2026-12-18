@@ -114,7 +114,12 @@ export function computeRiskTargets(
   liquidityAdjusted?: boolean;
 } {
   const m = STRATEGY_RISK_MULTIPLIERS;
-  const effAtr = atr > 0 ? atr : entryPrice * 0.0015;
+  // Corrupt entry (NaN/Infinity/<=0): no meaningful targets exist. Return
+  // finite zeros instead of propagating NaN into stored signals.
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    return { stopLoss: 0, target1: 0, target2: 0, target3: 0, riskRewardRatio: 0, liquidityAdjusted: false };
+  }
+  const effAtr = Number.isFinite(atr) && atr > 0 ? atr : entryPrice * 0.0015;
   const tick = tickSizeForPrice(entryPrice);
   const stopLoss = roundDownToTick(entryPrice - m.STOP_LOSS_ATR * effAtr, tick);
   
