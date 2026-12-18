@@ -117,7 +117,7 @@ console.log('\n=== 2. الثوابت والدوال المركزية ===');
   assert(targets.riskRewardRatio === 1.25, `R:R = 1.25 (فعلي: ${targets.riskRewardRatio})`);
   assert(tickSizeForPrice(150.35) === 0.01 && tickSizeForPrice(100000) === 0.5, 'dynamic tick sizes match SOL and high-price assets');
   const solTargets = computeRiskTargets(150.35, 1.23);
-  assert(solTargets.stopLoss === 147.89 && solTargets.target1 === 153.43 && solTargets.target3 === 157.12, `SOL targets retain decimal precision (SL ${solTargets.stopLoss}, TP1 ${solTargets.target1}, TP3 ${solTargets.target3})`);
+  assert(solTargets.stopLoss === 146.66 && solTargets.target1 === 154.97 && solTargets.target3 === 160.5, `SOL targets retain decimal precision (SL ${solTargets.stopLoss}, TP1 ${solTargets.target1}, TP3 ${solTargets.target3})`);
 }
 
 console.log('\n=== 3. محرك الإشارات والبوابات ===');
@@ -517,8 +517,8 @@ console.log('\n=== 10. Walk-forward + trailing stop v3 ===');
   // entry=100, ATR=2 → العتبة 102 (1×ATR)، التضييق عند 104 (2×ATR)
   assert(trailingActivated(100, 120, 2) === true, 'profit ≥ 1×ATR activates trailing');
   assert(trailingActivated(100, 101.5, 2) === false, 'profit < 1×ATR does not activate');
-  assert(resolveTrailingOffset(100, 120, 2) === 1, 'above 2×ATR profit → tight 1×ATR offset');
-  assert(resolveTrailingOffset(100, 103, 2) === 2, 'between 1×ATR and 2×ATR → standard 2×ATR offset');
+  assert(resolveTrailingOffset(100, 120, 2) === 1.5, 'above 3×ATR profit → tight 1.5×ATR offset');
+  assert(resolveTrailingOffset(100, 104, 2) === 2.5, 'between 1.5×ATR and 3×ATR → standard 2.5×ATR offset');
   // دون العتبة: لا يتحرك الوقف (نفس الوقف الحالي)
   const flat = computeTrailingStop(100, 100, 101, 2, 2, 100);
   assert(flat === 100, 'no ratchet below activation threshold');
@@ -1178,7 +1178,7 @@ console.log('\n=== 21. المحفظة الورقية (Paper Trading) ===');
 
   // 8) وقف متحرك مدرّج (freqtrade-style): المرآة والثوابت متوحدتان
   const { TRAILING: TRAIL_C } = await import('../shared/strategyConstants');
-  assert(TRAIL_C.ACTIVATE_AFTER_ATR === 1 && TRAIL_C.TIGHT_AFTER_ATR === 2 && TRAIL_C.OFFSET_ATR === 2, 'trailing constants centralized');
+  assert(TRAIL_C.ACTIVATE_AFTER_ATR === 1.5 && TRAIL_C.TIGHT_AFTER_ATR === 3 && TRAIL_C.OFFSET_ATR === 2.5, 'trailing constants centralized');
 }
 
 console.log('\n=== 22. إشعارات أحداث المحفظة الورقية (Telegram) ===');
@@ -1471,14 +1471,14 @@ console.log('\n=== 28. إصلاحات الحماية والقياس والبيا
   const atr = 5;
   const peakBeforeTp2 = 108; // > 1x ATR profit (100 + 5), but before TP2
   const offset = resolveTrailingOffset(entry, peakBeforeTp2, atr);
-  assert(offset === 2, 'BUG-2: offset is 2 ATR when profit >= 1x ATR and < 2x ATR');
+  assert(offset === 2.5, 'BUG-2: offset is 2.5 ATR when profit >= 1.5x ATR and < 3x ATR');
   const trailStop = computeTrailingStop(90, entry, peakBeforeTp2, atr, 2, entry);
-  assert(trailStop === 108 - 2 * 5, 'BUG-2: trailing stop ratchets to 98 (above original 90 stop)');
+  assert(trailStop === 108 - 2.5 * 5, 'BUG-2: trailing stop ratchets to 95.5 (above original 90 stop)');
   const peakHigh = 115; // 3x ATR profit (100 + 15 >= 2x ATR)
   const tightOffset = resolveTrailingOffset(entry, peakHigh, atr);
-  assert(tightOffset === 1, 'BUG-2: offset tightens to 1 ATR when profit >= 2x ATR');
+  assert(tightOffset === 1.5, 'BUG-2: offset tightens to 1.5 ATR when profit >= 3x ATR');
   const tightStop = computeTrailingStop(trailStop, peakBeforeTp2, peakHigh, atr, 2, entry);
-  assert(tightStop === 115 - 1 * 5, 'BUG-2: tight trailing stop ratchets to 110 (locking profit above 100 entry)');
+  assert(tightStop === 115 - 1.5 * 5, 'BUG-2: tight trailing stop ratchets to 107.5 (locking profit above 100 entry)');
   assert(tightStop > entry, 'BUG-2: trailing stop locks in profit above entry before TP2');
   assert(computeTrailingStop(tightStop, 115, 112, atr, 2, entry) === tightStop, 'BUG-2: trailing stop never ratchets down');
   // Integration: a REAL backtest run must trail out above entry before TP2.
@@ -1561,7 +1561,7 @@ console.log('\n=== 28. إصلاحات الحماية والقياس والبيا
     const ctl = runBacktest('BTC', craft(600, -5), o).trades[0];
     assert(!(ctl.exitReason === 'TP1_SL' && exitCandle(ctl) === 1001), 'control: low above break-even does not stop out on the TP1 candle');
     // Trailing ratchet raised by this candle's high and touched by this candle's low -> exit on that candle
-    const trail = runBacktest('BTC', craft(120, 100), o).trades[0];
+    const trail = runBacktest('BTC', craft(200, 100), o).trades[0];
     assert(trail.exitReason === 'SL' && exitCandle(trail) === 1001, `same-candle trailing ratchet touch exits that candle (got ${trail.exitReason} @${exitCandle(trail)})`);
   }
 
