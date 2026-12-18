@@ -33,7 +33,7 @@ export interface BacktestOptions {
 export const DEFAULT_BACKTEST_OPTIONS: BacktestOptions = {
   riskPercent: 1,
   feePercent: 0.1,
-  cooldownCandles: 4,
+  cooldownCandles: 48, // تهدئة يومين بعد الخروج: الدخول المتكرر في نفس الحركة كان أكبر مصدر خسارة في باك تست سنتين
   initialEquity: 10000,
   entryMinScore: 0,
   adxFloor: 0,

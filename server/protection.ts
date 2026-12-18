@@ -12,7 +12,7 @@ export const DEFAULT_PROTECTION: ProtectionConfig = {
   correlationGuard: true,
   stoplossGuardMax: 3,
   stoplossGuardHours: 6,
-  lossCooldownHours: 2,
+  lossCooldownHours: 48, // يومان بعد ضرب الوقف قبل دخول جديد لنفس الأصل (نفس تهدئة الباك تست)
   choppyLossStreak: 3,
   choppyCooldownHours: 24,
   paperMaxHoldHours: 168,
@@ -38,7 +38,7 @@ export function clampProtection(p: ProtectionConfig): ProtectionConfig {
     correlationGuard: Boolean(p.correlationGuard),
     stoplossGuardMax: clampNumber(p.stoplossGuardMax, 1, 10, 3),
     stoplossGuardHours: clampNumber(p.stoplossGuardHours, 1, 72, 6),
-    lossCooldownHours: clampNumber(p.lossCooldownHours, 0, 48, 2),
+    lossCooldownHours: clampNumber(p.lossCooldownHours, 0, 48, 48),
     choppyLossStreak: clampNumber(p.choppyLossStreak, 2, 10, 3),
     choppyCooldownHours: clampNumber(p.choppyCooldownHours, 1, 168, 24),
     paperMaxHoldHours: clampNumber(p.paperMaxHoldHours, 24, 720, 168),
