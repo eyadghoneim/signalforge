@@ -22,10 +22,10 @@ export const STRATEGY_THRESHOLDS = {
 } as const;
 
 export const STRATEGY_RISK_MULTIPLIERS = {
-  STOP_LOSS_ATR: 2.0, // وقف = الدخول − 2×ATR
-  TARGET_1_ATR: 2.5, // TP1 = الدخول + 2.5×ATR → R:R ≈ 1.25
-  TARGET_2_ATR: 4.0, // TP2 → R:R = 2.0
-  TARGET_3_ATR: 5.5, // TP3 → R:R = 2.75
+  STOP_LOSS_ATR: 3.0, // وقف = الدخول − 3×ATR (وُسّع بعد باك تست سنتين: الوقف الضيق كان يُضرب قبل تحرك الصفقة)
+  TARGET_1_ATR: 3.75, // TP1 = الدخول + 3.75×ATR → R:R ≈ 1.25 (نفس النسبة مع الوقف الأوسع)
+  TARGET_2_ATR: 6.0, // TP2 → R:R = 2.0
+  TARGET_3_ATR: 8.25, // TP3 → R:R = 2.75
   STOP_SLIPPAGE_ATR: 0.15, // انزلاق تنفيذي واقعي لأوامر Stop-Market عند ضرب الوقف (كنسبة من ATR)
 } as const;
 
@@ -39,10 +39,10 @@ export const TARGET_RATIOS = {
 // لا يتحرك الإيقاف قبل أن يتجاوز الربح العتبة؛ بعدها يتبع القمة بهامش،
 // ويضيق الهامش تلقائياً عند مستويات ربح أعلى لقفل المزيد من الأرباح.
 export const TRAILING = {
-  ACTIVATE_AFTER_ATR: 1.0, // الربح (من الدخول) اللازم لتفعيل الرحل — يمنع الطرد المبكر
-  OFFSET_ATR: 2.0, // هامش الرحل الافتراضي: القمة − 2×ATR
-  TIGHT_OFFSET_ATR: 1.0, // هامش مضيق لقفل الأرباح أعلى
-  TIGHT_AFTER_ATR: 2.0, // يعمل الهامش المضيق عندما يبلغ ربح القمة 2×ATR+
+  ACTIVATE_AFTER_ATR: 1.5, // الربح (من الدخول) اللازم لتفعيل الرحل — يمنع الطرد المبكر
+  OFFSET_ATR: 2.5, // هامش الرحل الافتراضي: القمة − 2.5×ATR (أوسع: الرحل الضيق كان يطرد الصفقات الرابحة بدري)
+  TIGHT_OFFSET_ATR: 1.5, // هامش مضيق لقفل الأرباح أعلى
+  TIGHT_AFTER_ATR: 3.0, // يعمل الهامش المضيق عندما يبلغ ربح القمة 3×ATR+
 } as const;
 
 export const ATTRIBUTION_WINDOWS_HOURS = [4, 24, 72] as const;
