@@ -2196,6 +2196,145 @@ console.log('\n=== 32. اختبارات التخزين ووضع التدهور (
   assert(latestContiguousRun(gapped.slice(3)).length === 4, 'gap-free series is returned whole');
 }
 
+
+// ─── إصلاحات المراجعة: تنفيذ الشمعة التالية، حماية NaN، قاعدة البيانات، الدخول الحي ───
+{
+  console.log('\n▶ Review fixes: next-open fills, NaN guards, DB queue/pool, live paper entry');
+
+  // 1) Backtest fills at the NEXT candle open, even across a gap: the signal
+  // candle closes at 60010, the next candle opens 500 higher, and the fill
+  // must be the gapped open — never the signal close.
+  {
+    const { runBacktest } = await import('../server/backtest');
+    const base = 1_700_000_000;
+    const candles: import('../shared/types').Candle[] = [];
+    let price = 50000;
+    for (let i = 0; i < 1200; i++) {
+      let open = price;
+      if (i === 1001) open = price + 500; // gap up between signal close and fill
+      const close = i <= 1000 ? open + 10 : open;
+      candles.push({
+        time: base + i * 3600,
+        open,
+        high: Math.max(open, close) + 45,
+        low: Math.min(open, close) - 45,
+        close,
+        volume: i < 995 ? 100 : 1000,
+      });
+      price = close;
+    }
+    const o = { riskPercent: 1, feePercent: 0, cooldownCandles: 50, initialEquity: 10000, entryMinScore: 0, adxFloor: 0, slippagePercent: 0 };
+    const trade = runBacktest('BTC', candles, o).trades[0];
+    assert(!!trade, 'next-open: a trade is opened after the signal candle');
+    assert(trade.entry === candles[1001].open, `next-open: fill is the next candle open across the gap (got ${trade.entry}, want ${candles[1001].open})`);
+    assert(trade.entry !== candles[1000].close, 'next-open: fill is not the signal candle close');
+    assert((trade.entryTime - base) / 3600 === 1001, 'next-open: entry time is the fill candle, not the signal candle');
+  }
+
+  // 2) NaN guards: corrupt inputs never produce a buy, a NaN score, or NaN
+  // targets; corrupt protection/learning values fail closed or read as zero.
+  {
+    const { buildSignal } = await import('../server/signalEngine');
+    const { computeSnapshot } = await import('../shared/indicators');
+    const { computeRiskTargets } = await import('../shared/strategyConstants');
+    const snap = computeSnapshot(syntheticCandles(300, 22, 7));
+    assert(snap !== null, 'NaN guards: baseline snapshot ready');
+    if (snap) {
+      const gates = { htf: true, chop: true, rvol: true, funding: true };
+      const htf = { close: snap.close + 500, ema21: snap.close, ema50: snap.close - 100, ema200: snap.close - 400, bearish: false, bullish: true };
+      const corruptClose = buildSignal({ asset: 'BTC', snapshot: { ...snap, close: Number.NaN }, htf, fundingPct8h: 0.01, change24h: 3, dataSource: 'LIVE', gates });
+      assert(corruptClose.spotAction !== 'SPOT_BUY', 'NaN close: never a buy');
+      assert(Number.isFinite(corruptClose.convictionScore), 'NaN close: score stays finite');
+      assert([corruptClose.entryPrice, corruptClose.stopLoss, corruptClose.target1, corruptClose.target2, corruptClose.target3].every(Number.isFinite), 'NaN close: entry/stop/targets are finite (zeroed), never NaN');
+      const infLiquidity = buildSignal({
+        asset: 'BTC', snapshot: snap, htf, fundingPct8h: 0.01, change24h: 3, dataSource: 'LIVE', gates,
+        liquidity: { totalAdjustment: Number.POSITIVE_INFINITY, verdict: 'RISK_ON', summaryAr: 'x', summaryEn: 'x', components: [], updatedAt: 0, sourcesOk: 1, sourcesTotal: 1 },
+      });
+      assert(Number.isFinite(infLiquidity.convictionScore) && infLiquidity.convictionScore <= 100, 'Infinity liquidity adjustment cannot force a max score');
+      const nanAdx = buildSignal({ asset: 'BTC', snapshot: { ...snap, adx14: Number.NaN }, htf, fundingPct8h: 0.01, change24h: 3, dataSource: 'LIVE', gates });
+      assert(nanAdx.spotAction !== 'SPOT_BUY', 'NaN ADX: buy blocked fail-closed');
+    }
+    const zeroed = computeRiskTargets(Number.NaN, 100);
+    assert([zeroed.stopLoss, zeroed.target1, zeroed.target2, zeroed.target3, zeroed.riskRewardRatio].every((v) => v === 0), 'computeRiskTargets(NaN) returns finite zeros');
+    const infAtr = computeRiskTargets(100, Number.POSITIVE_INFINITY);
+    assert([infAtr.stopLoss, infAtr.target1].every(Number.isFinite), 'computeRiskTargets(Infinity ATR) stays finite');
+
+    const { evaluateCircuitBreaker, DEFAULT_PROTECTION } = await import('../server/protection');
+    const nanLimit = evaluateCircuitBreaker([], { ...DEFAULT_PROTECTION, dailyLossLimitR: Number.NaN }, Date.now());
+    assert(Number.isFinite(nanLimit.limit) && nanLimit.limit === DEFAULT_PROTECTION.dailyLossLimitR, 'NaN daily loss limit falls back to the default (breaker never silently off)');
+    const { biasForReasons, biasForReasonsRegime } = await import('../server/learning');
+    assert(biasForReasons(['TREND'], { TREND: Number.NaN }) === 0, 'NaN learning bias reads as zero');
+    assert(biasForReasonsRegime(['TREND'], 'BULLISH', { 'TREND|BULLISH': Number.NaN, TREND: 2 }) === 2, 'NaN regime bias falls back to the plain tag bias');
+  }
+
+  // 3) DB pool/queue without a live database: idle-client pool errors are
+  // absorbed (no crash), the write queue is bounded with oldest-drop, and
+  // ping() is a real round-trip that clears/sets the degraded flag.
+  {
+    const { EventEmitter } = await import('events');
+    const { PostgresDurableStore } = await import('../server/durablePersistence');
+    const { DEFAULT_CONFIG } = await import('../server/persistence');
+    const errLog = console.error;
+    console.error = () => {};
+    try {
+      // Pool error absorption + ping recovery.
+      let failQueries = false;
+      const fakePool: any = new EventEmitter();
+      fakePool.query = async () => { if (failQueries) throw new Error('connection reset'); return { rows: [] }; };
+      fakePool.end = async () => {};
+      const store = PostgresDurableStore.createForTest(fakePool, DEFAULT_CONFIG);
+      fakePool.emit('error', new Error('idle client dropped'));
+      assert((store.getLastError() || '').includes('idle client dropped'), 'pool idle error is recorded as degraded, process kept alive');
+      assert((await store.ping()) === true && store.getLastError() === null, 'ping success clears the degraded flag (no sticky pause)');
+      failQueries = true;
+      assert((await store.ping()) === false && (store.getLastError() || '').includes('connection reset'), 'ping failure marks storage degraded');
+      failQueries = false;
+      assert((await store.ping()) === true && store.getLastError() === null, 'ping recovery clears degraded again');
+
+      // Bounded write queue: block the DB, enqueue past the bound, oldest drop.
+      let release: any = null;
+      let queryCalls = 0;
+      const blockedPool: any = new EventEmitter();
+      blockedPool.query = () => { queryCalls++; return new Promise((resolve) => { release = () => resolve({ rows: [] }); }); };
+      blockedPool.end = async () => {};
+      const blocked = PostgresDurableStore.createForTest(blockedPool, DEFAULT_CONFIG);
+      for (let i = 0; i < 1005; i++) blocked.appendLog('INFO', `queued ${i}`);
+      assert(/write queue full/.test(blocked.getLastError() || ''), 'write queue bound surfaces a degraded error instead of growing without limit');
+      // Drain: release each query as it starts until the queue is empty.
+      const drain = blocked.flush();
+      for (let i = 0; i < 2300; i++) {
+        await new Promise((r) => setImmediate(r));
+        if (release) { const fn = release; release = null; fn(); }
+      }
+      await drain;
+      assert(queryCalls === 2002, `bounded queue executes in-flight + 1000 queued writes (2 queries each), drops the rest (executed ${queryCalls} queries)`);
+    } finally {
+      console.error = errLog;
+    }
+  }
+
+  // 4) Paper entry fills at the live ticker price with stop/targets shifted
+  // by the same delta; without a live price it falls back to the signal price.
+  {
+    const { defaultPaperAccount, openBuy } = await import('../server/paperTrading');
+    const { PAPER_EXECUTION } = await import('../shared/strategyConstants');
+    const sig: any = {
+      asset: 'BTC', engineSignature: 't', convictionScore: 80, signalType: 'STRONG_BUY', spotAction: 'SPOT_BUY',
+      entryPrice: 100, stopLoss: 99, target1: 102, target2: 104, target3: 106,
+      riskRewardRatio: 2, regimeGateStatus: 'CLEAR', reasons: [], summaryAr: 't', generatedAt: 0,
+      dedupHash: 'live-entry', dataSource: 'LIVE', htfAvailable: true,
+    };
+    const live = openBuy(defaultPaperAccount(), sig, 0.5, 1000, 2, { BTC: 101 });
+    const pos = live.open[0];
+    assert(!!pos, 'live entry: position opened');
+    assert(Math.abs(pos.entry - 101 * (1 + PAPER_EXECUTION.SLIPPAGE_RATE)) < 1e-9, `live entry: fill uses ticker price (got ${pos.entry})`);
+    assert(pos.stop === 100 && pos.tp1 === 103 && pos.tp2 === 105 && pos.tp3 === 107, 'live entry: stop/targets shift by the same delta, distances preserved');
+    const fallback = openBuy(defaultPaperAccount(), sig, 0.5, 1000, 2, { BTC: Number.NaN });
+    assert(Math.abs(fallback.open[0].entry - 100 * (1 + PAPER_EXECUTION.SLIPPAGE_RATE)) < 1e-9, 'live entry: corrupt ticker falls back to the signal price');
+  }
+}
+
+
 console.log(`\n=============================================`);
 console.log(`النتيجة: ${passed} نجح / ${failed} فشل`);
 if (failed > 0) process.exit(1);
