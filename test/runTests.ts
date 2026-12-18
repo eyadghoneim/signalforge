@@ -1530,8 +1530,8 @@ console.log('\n=== 28. إصلاحات الحماية والقياس والبيا
   clearCacheForTest();
   assert(readCache('test-null-key').hit === false, 'BUG-5: clearCache clears cached nulls');
 
-  // 3b) Same-candle stop ordering (backtest): synthetic series, ATR = 100, one BUY opens at candle 1000
-  // and candle 1001 is crafted. OHLC cannot say whether the high or the low came first, so the
+  // 3b) Same-candle stop ordering (backtest): synthetic series, ATR = 100, one BUY signals at candle 1000,
+  // fills at the open of candle 1001 (equal to candle 1000's close in this series), and candle 1001 is crafted. OHLC cannot say whether the high or the low came first, so the
   // simulator assumes the worst: if the candle took TP1 / raised the trail AND its low reaches the
   // raised stop, the position is stopped out on that same candle.
   {
